@@ -1,13 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { PrismaClient, StructuredTaskAssignmentType } from '@prisma/client';
 import { authenticateToken, requireTeacher } from '../middleware/auth';
-
-const router = Router();
-const prisma = new PrismaClient();
+import { getEffectiveExamGrades } from '../services/examGrades';
 
 interface AuthRequest extends Request {
   user?: any;
 }
+
+export const createDashboardRouter = (prisma: PrismaClient) => {
+const router = Router();
 
 // ==========================================
 // Dashboard Teacher
@@ -68,11 +69,17 @@ router.get('/teacher', authenticateToken, requireTeacher, async (req: AuthReques
     });
 
     // Overdue payments is exclusive to ADMIN; teachers receive 0
+    const tenDaysAgo = new Date();
+    tenDaysAgo.setDate(tenDaysAgo.getDate() - 10);
+
     const overduePayments = isTeacher ? 0 : await prisma.paymentStatus.count({
       where: {
         isPaid: false,
+        isExempt: false,
+        status: { not: 'EXEMPT' },
+        student: { status: 'ACTIVE' },
         dueDate: {
-          lt: new Date()
+          lt: tenDaysAgo
         }
       }
     });
@@ -268,6 +275,22 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res: Response) => 
         average: courseGrades[title].total / courseGrades[title].count
       }));
 
+      const examRecords = await prisma.termGrade.findMany({
+        where: { studentId: student.id, courseId: { in: courseIds } },
+        include: { course: { select: { title: true } } },
+        orderBy: [{ academicYear: 'desc' }, { term: 'asc' }]
+      });
+      const examGrades = examRecords.flatMap(record => {
+        const grades = getEffectiveExamGrades(record);
+        return grades.middleExamGrade === null && grades.finalExamGrade === null ? [] : [{
+          courseId: record.courseId,
+          courseTitle: record.course.title,
+          term: record.term,
+          academicYear: record.academicYear,
+          ...grades
+        }];
+      });
+
       return {
         student: {
           id: student.id,
@@ -282,7 +305,8 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res: Response) => 
           pendingCount: pendingTasksCount,
           upcoming: upcomingTasks.slice(0, 3)
         },
-        grades: averages
+        grades: averages,
+        examGrades
       };
     }));
 
@@ -294,4 +318,7 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res: Response) => 
   }
 });
 
-export default router;
+return router;
+};
+
+export default createDashboardRouter(new PrismaClient());

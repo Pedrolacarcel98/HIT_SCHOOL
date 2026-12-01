@@ -5,9 +5,8 @@ import jwt from 'jsonwebtoken';
 import { randomInt } from 'crypto';
 import { authenticateToken, AuthRequest } from '../middleware/auth';
 import { sendPasswordResetEmail } from '../services/email';
+import { CredentialsError, notifyAccountEmailChange, sendAccountCredentials } from '../services/accountCredentials';
 
-const router = Router();
-const prisma = new PrismaClient();
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
 
 // Helper para obtener todos los hijos (alumnos) asociados a un tutor por parentId o email
@@ -56,6 +55,9 @@ export const getChildrenForParent = async (prisma: PrismaClient, parentId: strin
 
   return children;
 };
+
+export const createAuthRouter = (prisma: PrismaClient, sendCredentialsEmail = sendPasswordResetEmail) => {
+const router = Router();
 
 router.post('/login', async (req, res) => {
   const { email, password, role, accountId } = req.body;
@@ -239,6 +241,19 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
   }
 });
 
+router.post('/me/credentials', authenticateToken, async (req: AuthRequest, res) => {
+  if (!req.user?.id) return res.status(401).json({ error: 'No autenticado' });
+  try {
+    await sendAccountCredentials(prisma, req.user.id, {}, sendCredentialsEmail);
+    return res.json({ message: 'Nuevas credenciales enviadas al correo actual de tu cuenta.', credentialsSent: true });
+  } catch (error) {
+    console.error('Error al reenviar credenciales de la cuenta:', error);
+    return res.status(error instanceof CredentialsError ? error.status : 502).json({
+      error: error instanceof CredentialsError ? error.message : 'No se pudo completar el envío. Revisa la dirección y reintenta; si persiste, contacta con soporte.'
+    });
+  }
+});
+
 // Actualizar perfil del usuario actual
 router.put('/me/profile', authenticateToken, async (req: AuthRequest, res) => {
   const userId = req.user?.id;
@@ -301,7 +316,8 @@ router.put('/me/profile', authenticateToken, async (req: AuthRequest, res) => {
       }
     });
 
-    res.json({ success: true, email: updatedUser.email, profile: updatedUser.profile });
+    const delivery = await notifyAccountEmailChange(prisma, user.role, user.email, updatedUser, sendCredentialsEmail);
+    res.json({ success: true, email: updatedUser.email, profile: updatedUser.profile, ...delivery });
   } catch (error) {
     console.error('Error al actualizar perfil:', error);
     res.status(500).json({ error: 'Error del servidor al actualizar perfil' });
@@ -349,4 +365,7 @@ router.put('/change-password', authenticateToken, async (req: AuthRequest, res) 
   }
 });
 
-export default router;
+return router;
+};
+
+export default createAuthRouter(new PrismaClient());

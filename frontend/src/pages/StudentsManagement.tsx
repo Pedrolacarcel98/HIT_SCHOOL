@@ -5,6 +5,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import CustomSelect from '../components/CustomSelect';
 import ModalityBadge from '../components/ModalityBadge';
+import CredentialsNotice from '../components/CredentialsNotice';
 import {
   UserPlus,
   Search,
@@ -147,6 +148,8 @@ const StudentsManagement: React.FC = () => {
   const [newMonthlyFee, setNewMonthlyFee] = useState('35');
   const [newBillingPeriod, setNewBillingPeriod] = useState<'MONTHLY' | 'QUARTERLY'>('MONTHLY');
   const [newStartDate, setNewStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [newHasBook, setNewHasBook] = useState(false);
+  const [newBookPrice, setNewBookPrice] = useState('35');
 
   // Modal Ver Ficha
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
@@ -207,6 +210,9 @@ const StudentsManagement: React.FC = () => {
 
   // Alertas
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [credentialIssue, setCredentialIssue] = useState<{ studentId: string; text: string } | null>(null);
+  const [savingStudent, setSavingStudent] = useState(false);
+  const [sendingCredentials, setSendingCredentials] = useState(false);
 
   useEffect(() => {
     fetchStudents();
@@ -425,7 +431,7 @@ const StudentsManagement: React.FC = () => {
 
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingStudent) return;
+    if (!editingStudent || savingStudent || sendingCredentials) return;
 
     if (!editFirstName.trim() || !editLastName.trim() || !editEmail.trim()) {
       showToast('Completa el nombre, apellidos y correo electrónico del alumno.', 'error');
@@ -455,6 +461,7 @@ const StudentsManagement: React.FC = () => {
     const normalizedBillingAmount = editBillingAmount.trim() ? Number(editBillingAmount) : undefined;
 
     try {
+      setSavingStudent(true);
       const token = localStorage.getItem('token');
       const res = await fetch(`${apiUrl}/api/students/${editingStudent.id}`, {
         method: 'PUT',
@@ -496,12 +503,22 @@ const StudentsManagement: React.FC = () => {
           ? `Vinculado al tutor existente (${data.linkedExistingParent.name}). `
           : '';
 
-      showToast(`${parentMsg}Alumno y ficha extendida actualizados correctamente.`);
+      if (data.credentialsSent === false) {
+        setCredentialIssue({ studentId: editingStudent.id, text: data.warning });
+        showToast(data.warning, 'error');
+      } else {
+        if (data.credentialsSent === true) {
+          setCredentialIssue(issue => issue?.studentId === editingStudent.id ? null : issue);
+        }
+        showToast(`${parentMsg}Alumno y ficha extendida actualizados correctamente.${data.credentialsSent === true ? ' Nuevas credenciales enviadas al correo actualizado.' : ''}`);
+      }
       setEditingStudent(null);
       fetchStudents();
       fetchParents();
     } catch (err) {
       showToast('Error de conexión al actualizar', 'error');
+    } finally {
+      setSavingStudent(false);
     }
   };
 
@@ -554,7 +571,10 @@ const StudentsManagement: React.FC = () => {
           studentId: selectedStudentForAlta.id,
           monthlyFee: Number(newMonthlyFee),
           billingPeriod: newBillingPeriod,
-          startDate: newStartDate
+          modality: selectedStudentForAlta.modality || 'PRESENCIAL',
+          startDate: newStartDate,
+          hasBook: newHasBook,
+          bookPrice: newHasBook ? Number(newBookPrice) : null
         })
       });
 
@@ -757,6 +777,10 @@ const StudentsManagement: React.FC = () => {
           )}
         </div>
       </div>
+
+      {credentialIssue && (
+        <CredentialsNotice key={credentialIssue.studentId} endpoint={`/api/students/${credentialIssue.studentId}/credentials`} warning={credentialIssue.text} disabled={savingStudent || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => setCredentialIssue(null)} />
+      )}
 
       {/* Filtros & Buscador */}
       <div className="filters-panel">
@@ -1287,6 +1311,9 @@ const StudentsManagement: React.FC = () => {
               </button>
               {canManageStudents && (
                 <>
+                  {viewingStudent.status === 'ACTIVE' && (
+                    <CredentialsNotice key={viewingStudent.id} endpoint={`/api/students/${viewingStudent.id}/credentials`} disabled={savingStudent || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => setCredentialIssue(issue => issue?.studentId === viewingStudent.id ? null : issue)} />
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1697,6 +1724,11 @@ const StudentsManagement: React.FC = () => {
                     onChange={(e) => setEditEmail(e.target.value)}
                     style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--surface-alt)', color: 'var(--text-main)' }}
                   />
+                  <p style={{ margin: '0.5rem 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    {editingStudent.status === 'ACTIVE'
+                      ? 'Al cambiar el correo, será su nuevo usuario y se enviará una nueva clave temporal a esa dirección. La contraseña anterior solo se sustituirá si el proveedor acepta el correo.'
+                      : 'El correo actualizado será su usuario. Las credenciales se enviarán al dar de alta al alumno.'}
+                  </p>
                 </div>
                 <div style={{ flex: '1 1 140px' }}>
                   <label style={{ display: 'block', marginBottom: '0.4rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>DNI / NIE</label>
@@ -1963,8 +1995,8 @@ const StudentsManagement: React.FC = () => {
                 >
                   Cancelar
                 </button>
-                <button type="submit" className="btn-primary" style={{ padding: '0.7rem 1.5rem' }}>
-                  Guardar Cambios
+                <button type="submit" className="btn-primary" disabled={savingStudent || sendingCredentials} style={{ padding: '0.7rem 1.5rem' }}>
+                  {savingStudent ? 'Guardando...' : 'Guardar Cambios'}
                 </button>
               </div>
             </form>
@@ -2085,6 +2117,36 @@ const StudentsManagement: React.FC = () => {
                   onChange={(e) => setNewStartDate(e.target.value)}
                   style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--surface-alt)', color: 'var(--text-main)' }}
                 />
+              </div>
+
+              <div style={{ padding: '0.85rem', borderRadius: '8px', border: '1px solid var(--border)', background: newHasBook ? '#fffbeb' : 'var(--surface-alt)', transition: 'background 0.2s' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontSize: '0.88rem', fontWeight: 600, color: newHasBook ? '#92400e' : 'var(--text-main)' }}>
+                  <input
+                    type="checkbox"
+                    checked={newHasBook}
+                    onChange={(e) => setNewHasBook(e.target.checked)}
+                    style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: 'var(--primary)' }}
+                  />
+                  <span>📚 Incluir Material / Libro de texto</span>
+                </label>
+
+                {newHasBook && (
+                  <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px dashed #fde68a' }}>
+                    <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.82rem', fontWeight: 600, color: '#92400e' }}>
+                      Precio del Libro / Material (€)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required={newHasBook}
+                      value={newBookPrice}
+                      onChange={(e) => setNewBookPrice(e.target.value)}
+                      placeholder="35.00"
+                      style={{ width: '100%', padding: '0.55rem 0.75rem', borderRadius: '6px', border: '1px solid #fde68a', background: '#fff', color: 'var(--text-main)', fontSize: '0.9rem' }}
+                    />
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.75rem' }}>

@@ -2,10 +2,11 @@ import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { authenticateToken, requireAdmin, AuthRequest } from '../middleware/auth';
-import { sendAccountReactivationEmail, sendAdminWelcomeEmail } from '../services/email';
+import { sendAccountReactivationEmail, sendAdminWelcomeEmail, sendPasswordResetEmail } from '../services/email';
+import { CredentialsError, notifyAccountEmailChange, sendAccountCredentials } from '../services/accountCredentials';
 
+export const createAdminsRouter = (prisma: PrismaClient, sendCredentialsEmail = sendPasswordResetEmail) => {
 const router = Router();
-const prisma = new PrismaClient();
 
 const adminSelect = {
   id: true,
@@ -72,6 +73,19 @@ router.post('/', authenticateToken, requireAdmin, async (req, res) => {
   }
 });
 
+router.post('/:id/credentials', authenticateToken, requireAdmin, async (req, res) => {
+  const adminId = normalizeId(req.params.id);
+  try {
+    await sendAccountCredentials(prisma, adminId, { role: 'ADMIN' }, sendCredentialsEmail);
+    return res.json({ message: 'Nuevas credenciales enviadas al correo actual del administrador.', credentialsSent: true });
+  } catch (error) {
+    console.error('Error al reenviar credenciales del administrador:', error);
+    return res.status(error instanceof CredentialsError ? error.status : 502).json({
+      error: error instanceof CredentialsError ? error.message : 'No se pudo completar el envío. Revisa la dirección y reintenta; si persiste, contacta con soporte.'
+    });
+  }
+});
+
 router.put('/:id', authenticateToken, requireAdmin, async (req, res) => {
   const adminId = normalizeId(req.params.id);
   const { firstName, lastName, email, dni, phone, birthDate } = req.body;
@@ -101,7 +115,8 @@ router.put('/:id', authenticateToken, requireAdmin, async (req, res) => {
       },
       select: adminSelect
     });
-    res.json({ message: 'Administrador actualizado con éxito', admin: updatedAdmin });
+    const delivery = await notifyAccountEmailChange(prisma, 'ADMIN', admin.email, updatedAdmin, sendCredentialsEmail);
+    res.json({ message: 'Administrador actualizado con éxito', admin: updatedAdmin, ...delivery });
   } catch (error) {
     console.error('Error al actualizar administrador:', error);
     res.status(500).json({ error: 'Error al actualizar el administrador' });
@@ -176,4 +191,7 @@ router.delete('/:id', authenticateToken, requireAdmin, async (req: AuthRequest, 
   }
 });
 
-export default router;
+return router;
+};
+
+export default createAdminsRouter(new PrismaClient());

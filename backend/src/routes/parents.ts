@@ -3,10 +3,11 @@ import bcrypt from 'bcrypt';
 import { randomBytes } from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireTeacher } from '../middleware/auth';
-import { sendAccountReactivationEmail, sendParentWelcomeEmail } from '../services/email';
+import { sendAccountReactivationEmail, sendParentWelcomeEmail, sendPasswordResetEmail } from '../services/email';
+import { CredentialsError, notifyAccountEmailChange, sendAccountCredentials } from '../services/accountCredentials';
 
+export const createParentsRouter = (prisma: PrismaClient, sendCredentialsEmail = sendPasswordResetEmail) => {
 const router = Router();
-const prisma = new PrismaClient();
 
 const parentSelect = {
   id: true,
@@ -49,11 +50,26 @@ router.post('/', authenticateToken, requireTeacher, async (req, res) => {
   }
 });
 
+router.post('/:id/credentials', authenticateToken, requireTeacher, async (req, res) => {
+  const parentId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  try {
+    await sendAccountCredentials(prisma, parentId, { role: 'PARENT' }, sendCredentialsEmail);
+    return res.json({ message: 'Nuevas credenciales enviadas al correo actual del tutor.', credentialsSent: true });
+  } catch (error) {
+    console.error('Error al reenviar credenciales del tutor:', error);
+    return res.status(error instanceof CredentialsError ? error.status : 502).json({
+      error: error instanceof CredentialsError ? error.message : 'No se pudo completar el envío. Revisa la dirección y reintenta; si persiste, contacta con soporte.'
+    });
+  }
+});
+
 router.put('/:id', authenticateToken, requireTeacher, async (req, res) => {
   const parentId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { firstName, lastName, email, dni, phone, address } = req.body;
   if (!firstName?.trim() || !lastName?.trim() || !email?.trim()) return res.status(400).json({ error: 'Nombre, apellidos y correo son obligatorios.' });
   try {
+    const existing = await prisma.user.findUnique({ where: { id: parentId, role: 'PARENT' }, select: { email: true } });
+    if (!existing) return res.status(404).json({ error: 'Tutor no encontrado.' });
     const duplicate = await prisma.user.findFirst({ where: { email: email.trim().toLowerCase(), role: 'PARENT', NOT: { id: parentId } } });
     if (duplicate) return res.status(400).json({ error: 'El correo ya está registrado.' });
     const parent = await prisma.user.update({
@@ -81,7 +97,8 @@ router.put('/:id', authenticateToken, requireTeacher, async (req, res) => {
       },
       select: parentSelect
     });
-    res.json({ message: 'Tutor actualizado correctamente.', parent });
+    const delivery = await notifyAccountEmailChange(prisma, 'PARENT', existing.email, parent, sendCredentialsEmail);
+    res.json({ message: 'Tutor actualizado correctamente.', parent, ...delivery });
   } catch (error) {
     console.error('Error al actualizar tutor:', error);
     res.status(500).json({ error: 'Error al actualizar tutor' });
@@ -130,4 +147,7 @@ router.delete('/:id', authenticateToken, requireTeacher, async (req, res) => {
   }
 });
 
-export default router;
+return router;
+};
+
+export default createParentsRouter(new PrismaClient());

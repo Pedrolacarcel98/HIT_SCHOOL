@@ -138,11 +138,15 @@ export const generateReportCardPDF = (data: ReportCardData) => {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(24);
   doc.text(overallStr, 22, currentY + 22);
+  const overallEndX = 22 + doc.getTextWidth(overallStr);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(mutedText[0], mutedText[1], mutedText[2]);
-  doc.text(`/ 10  •  ${getQualitativeGrade(data.overallGrade)}`, 48, currentY + 20);
+  const overallDetail = data.overallGrade === null || data.overallGrade === undefined
+    ? 'En proceso'
+    : `/ 10  •  ${getQualitativeGrade(data.overallGrade)}`;
+  doc.text(overallDetail, overallEndX + 3, currentY + 20);
 
   // Columnas desglosadas a la derecha
   doc.setFont('helvetica', 'normal');
@@ -151,7 +155,7 @@ export const generateReportCardPDF = (data: ReportCardData) => {
 
   if (data.modality === 'PRESENCIAL') {
     doc.text('Media de tareas (30%):', 115, currentY + 9);
-    doc.text('Middle Term (35%):', 115, currentY + 15);
+    doc.text('MIDTERM (35%):', 115, currentY + 15);
     doc.text('Final Term (35%):', 115, currentY + 21);
 
     doc.setFont('helvetica', 'bold');
@@ -165,7 +169,7 @@ export const generateReportCardPDF = (data: ReportCardData) => {
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(darkText[0], darkText[1], darkText[2]);
-    doc.text('100% Automático Continuo', 150, currentY + 10);
+    doc.text('Evaluación Continua', 150, currentY + 10);
     doc.text(data.tasksAverage !== null && data.tasksAverage !== undefined ? `${Number(data.tasksAverage).toFixed(1)} / 10` : '-', 150, currentY + 18);
   }
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, BookOpen, Check, Edit2, Eye, Phone, Search, Trash2, UserPlus, UserRoundCog, X } from 'lucide-react';
 import CustomSelect from '../components/CustomSelect';
 import ModalityBadge from '../components/ModalityBadge';
+import CredentialsNotice, { EmailCredentialsHint, type CredentialIssue } from '../components/CredentialsNotice';
 
 interface Teacher {
   id: string;
@@ -28,6 +29,9 @@ const TeachersManagement: React.FC = () => {
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
   const [deletingTeacher, setDeletingTeacher] = useState<Teacher | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [sendingCredentials, setSendingCredentials] = useState(false);
+  const [credentialIssue, setCredentialIssue] = useState<CredentialIssue | null>(null);
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const backdropMouseDownRef = useRef(false);
 
@@ -58,6 +62,8 @@ const TeachersManagement: React.FC = () => {
 
   const saveTeacher = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (saving || sendingCredentials) return;
+    setSaving(true);
     const editing = Boolean(editingTeacher);
     try {
       const response = await fetch(`${apiUrl}/api/teachers${editing ? `/${editingTeacher?.id}` : ''}`, {
@@ -67,10 +73,16 @@ const TeachersManagement: React.FC = () => {
       });
       const data = await response.json();
       if (!response.ok) return showToast(data.error || 'No se pudo guardar el profesor', 'error');
-      showToast(editing ? 'Ficha del profesor actualizada.' : `Profesor creado. Contraseña temporal: ${data.generatedPassword}`);
+      if (editingTeacher && data.credentialsSent === false) {
+        setCredentialIssue({ id: editingTeacher.id, warning: data.warning });
+      } else if (editingTeacher && data.credentialsSent === true) {
+        setCredentialIssue((current) => current?.id === editingTeacher.id ? null : current);
+      }
+      showToast(data.warning || (data.credentialsSent === true ? 'Profesor actualizado. Nuevas credenciales enviadas al nuevo correo.' : editing ? 'Ficha del profesor actualizada.' : `Profesor creado. Contraseña temporal: ${data.generatedPassword}`),
+        data.credentialsSent === false ? 'error' : 'success');
       closeForm();
       fetchTeachers();
-    } catch { showToast('Error de conexión', 'error'); }
+    } catch { showToast('Error de conexión', 'error'); } finally { setSaving(false); }
   };
 
   const openEdit = (teacher: Teacher) => {
@@ -149,6 +161,7 @@ const TeachersManagement: React.FC = () => {
   });
 
   return <div className="page-container teachers-management">
+    {credentialIssue && <CredentialsNotice key={credentialIssue.id} endpoint={`/api/teachers/${credentialIssue.id}/credentials`} warning={credentialIssue.warning} disabled={saving || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => setCredentialIssue(null)} />}
     {notification && <div style={{ position: 'fixed', bottom: 24, right: 24, padding: '1rem 1.5rem', borderRadius: 8, background: notification.type === 'success' ? 'var(--primary)' : '#991b1b', color: '#fff', boxShadow: 'var(--shadow-lg)', display: 'flex', alignItems: 'center', gap: '0.75rem', zIndex: 100 }}>{notification.type === 'success' ? <Check size={18} /> : <AlertTriangle size={18} />}{notification.text}</div>}
 
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
@@ -238,8 +251,12 @@ const TeachersManagement: React.FC = () => {
       })}
     </div>
 
-    {viewingTeacher && <div style={modalBackdrop} onMouseDown={(e) => { backdropMouseDownRef.current = e.target === e.currentTarget; }} onClick={(e) => { if (backdropMouseDownRef.current && e.target === e.currentTarget) setViewingTeacher(null); }}><div className="glass-panel" style={{ width: '100%', maxWidth: 620, maxHeight: '92vh', overflowY: 'auto', padding: '2rem' }}><ModalHeader title="Ficha del Profesor" onClose={() => setViewingTeacher(null)} /><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>{[['Nombre completo', `${viewingTeacher.profile?.firstName || ''} ${viewingTeacher.profile?.lastName || ''}`], ['Correo electrónico', viewingTeacher.email], ['DNI / NIE', viewingTeacher.profile?.dni || 'No registrado'], ['Teléfono / WhatsApp', viewingTeacher.profile?.phone || 'No registrado'], ['Fecha de nacimiento', viewingTeacher.profile?.birthDate ? new Date(viewingTeacher.profile.birthDate).toLocaleDateString('es-ES') : 'No registrada'], ['Estado', viewingTeacher.status === 'ACTIVE' ? 'Alta' : 'Baja']].map(([label, value]) => <div key={label} style={{ padding: '0.85rem 1rem', background: 'var(--surface-alt)', borderRadius: 8, border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '0.3rem' }}><span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase' }}>{label}</span><strong style={{ color: 'var(--text-main)' }}>{value}</strong></div>)}</div></div></div>}
-    {(showCreateModal || editingTeacher) && <div style={modalBackdrop}><div className="glass-panel" style={{ width: '100%', maxWidth: 620, maxHeight: '92vh', overflowY: 'auto', padding: '2rem' }}><ModalHeader title={editingTeacher ? 'Editar Profesor' : 'Nuevo Profesor'} onClose={() => { setShowCreateModal(false); setEditingTeacher(null); }} /><form onSubmit={saveTeacher} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>{([['firstName', 'Nombre *', 'text'], ['lastName', 'Apellidos *', 'text'], ['email', 'Correo Electrónico *', 'email'], ['dni', 'DNI / NIE', 'text'], ['phone', 'Teléfono / WhatsApp', 'text'], ['birthDate', 'Fecha de Nacimiento', 'date']] as const).map(([field, label, type]) => <label key={field} style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>{label}<input type={type} required={field === 'firstName' || field === 'lastName' || field === 'email'} value={form[field]} onChange={(event) => updateForm(field, event.target.value)} style={inputStyle} /></label>)}<div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}><button type="button" onClick={closeForm} style={secondaryButton}>Cancelar</button><button type="submit" className="btn-primary">{editingTeacher ? 'Guardar cambios' : 'Crear Profesor'}</button></div></form></div></div>}
+    {viewingTeacher && <div style={modalBackdrop} onMouseDown={(e) => { backdropMouseDownRef.current = e.target === e.currentTarget; }} onClick={(e) => { if (backdropMouseDownRef.current && e.target === e.currentTarget) setViewingTeacher(null); }}><div className="glass-panel" style={{ width: '100%', maxWidth: 620, maxHeight: '92vh', overflowY: 'auto', padding: '2rem' }}><ModalHeader title="Ficha del Profesor" onClose={() => setViewingTeacher(null)} />
+      {userRole === 'ADMIN' && viewingTeacher.status === 'ACTIVE' && <CredentialsNotice key={viewingTeacher.id} endpoint={`/api/teachers/${viewingTeacher.id}/credentials`} disabled={saving || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => setCredentialIssue((current) => current?.id === viewingTeacher.id ? null : current)} />}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>{[['Nombre completo', `${viewingTeacher.profile?.firstName || ''} ${viewingTeacher.profile?.lastName || ''}`], ['Correo electrónico', viewingTeacher.email], ['DNI / NIE', viewingTeacher.profile?.dni || 'No registrado'], ['Teléfono / WhatsApp', viewingTeacher.profile?.phone || 'No registrado'], ['Fecha de nacimiento', viewingTeacher.profile?.birthDate ? new Date(viewingTeacher.profile.birthDate).toLocaleDateString('es-ES') : 'No registrada'], ['Estado', viewingTeacher.status === 'ACTIVE' ? 'Alta' : 'Baja']].map(([label, value]) => <div key={label} style={{ padding: '0.85rem 1rem', background: 'var(--surface-alt)', borderRadius: 8, border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '0.3rem' }}><span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase' }}>{label}</span><strong style={{ color: 'var(--text-main)' }}>{value}</strong></div>)}</div></div></div>}
+    {(showCreateModal || editingTeacher) && <div style={modalBackdrop}><div className="glass-panel" style={{ width: '100%', maxWidth: 620, maxHeight: '92vh', overflowY: 'auto', padding: '2rem' }}><ModalHeader title={editingTeacher ? 'Editar Profesor' : 'Nuevo Profesor'} onClose={() => { setShowCreateModal(false); setEditingTeacher(null); }} />
+      {editingTeacher && <EmailCredentialsHint active={editingTeacher.status === 'ACTIVE'} />}
+      <form onSubmit={saveTeacher} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>{([['firstName', 'Nombre *', 'text'], ['lastName', 'Apellidos *', 'text'], ['email', 'Correo Electrónico *', 'email'], ['dni', 'DNI / NIE', 'text'], ['phone', 'Teléfono / WhatsApp', 'text'], ['birthDate', 'Fecha de Nacimiento', 'date']] as const).map(([field, label, type]) => <label key={field} style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>{label}<input type={type} required={field === 'firstName' || field === 'lastName' || field === 'email'} value={form[field]} onChange={(event) => updateForm(field, event.target.value)} style={inputStyle} /></label>)}<div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}><button type="button" onClick={closeForm} style={secondaryButton}>Cancelar</button><button type="submit" className="btn-primary" disabled={saving || sendingCredentials}>{saving ? 'Guardando...' : editingTeacher ? 'Guardar cambios' : 'Crear Profesor'}</button></div></form></div></div>}
     {deletingTeacher && <div style={modalBackdrop} onMouseDown={(e) => { backdropMouseDownRef.current = e.target === e.currentTarget; }} onClick={(e) => { if (backdropMouseDownRef.current && e.target === e.currentTarget) setDeletingTeacher(null); }}><div className="glass-panel" style={{ width: '100%', maxWidth: 480, padding: '2rem' }}><ModalHeader title="Eliminar profesor" onClose={() => setDeletingTeacher(null)} /><p style={{ color: 'var(--text-main)', lineHeight: 1.5 }}>¿Seguro que quieres eliminar a <strong>{deletingTeacher.profile?.firstName} {deletingTeacher.profile?.lastName}</strong>? Esta acción no se puede deshacer.</p><div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}><button onClick={() => setDeletingTeacher(null)} style={secondaryButton}>Cancelar</button><button onClick={handleDelete} style={{ ...secondaryButton, color: '#b91c1c', borderColor: '#fecaca' }}>Eliminar</button></div></div></div>}
 
     {managingCoursesTeacher && (

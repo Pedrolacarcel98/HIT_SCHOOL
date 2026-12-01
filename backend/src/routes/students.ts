@@ -6,9 +6,11 @@ import { authenticateToken, requireTeacher, AuthRequest } from '../middleware/au
 import { getChildrenForParent } from './auth';
 import { ensureStudentPaymentScheduleById } from '../services/payments';
 import { deactivateParentIfNoActiveChildren } from '../services/parentStatus';
+import { sendPasswordResetEmail } from '../services/email';
+import { CredentialsError, notifyAccountEmailChange, sendAccountCredentials } from '../services/accountCredentials';
 
+export const createStudentsRouter = (prisma: PrismaClient, sendCredentialsEmail = sendPasswordResetEmail) => {
 const router = Router();
-const prisma = new PrismaClient();
 
 const normalizeText = (val?: string | null) =>
   (val || '')
@@ -395,6 +397,9 @@ router.get('/', authenticateToken, requireTeacher, async (req, res) => {
             month: true,
             year: true,
             amount: true,
+            concept: true,
+            isCustom: true,
+            isExempt: true,
             isPaid: true,
             status: true,
             dueDate: true
@@ -407,6 +412,18 @@ router.get('/', authenticateToken, requireTeacher, async (req, res) => {
   } catch (error) {
     console.error('Error al obtener alumnos:', error);
     res.status(500).json({ error: 'Error al obtener alumnos' });
+  }
+});
+
+router.post('/:id/credentials', authenticateToken, requireTeacher, async (req, res) => {
+  const studentId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  try {
+    await sendAccountCredentials(prisma, studentId, { role: 'STUDENT' }, sendCredentialsEmail);
+    return res.json({ message: 'Nuevas credenciales enviadas al correo actual del alumno.', credentialsSent: true });
+  } catch (error) {
+    console.error('Error al reenviar credenciales del alumno:', error);
+    if (error instanceof CredentialsError) return res.status(error.status).json({ error: error.message });
+    return res.status(502).json({ error: 'No se pudo completar el envío de credenciales. Revisa la dirección y reintenta. Si persiste, contacta con soporte.' });
   }
 });
 
@@ -433,7 +450,9 @@ router.put('/:id', authenticateToken, requireTeacher, async (req, res) => {
     if (billingPeriod !== undefined && billingPeriod !== 'MONTHLY' && billingPeriod !== 'QUARTERLY') return res.status(400).json({ error: 'El tipo de pago no es válido.' });
     if (billingAmount !== undefined && (!Number.isFinite(Number(billingAmount)) || Number(billingAmount) <= 0)) return res.status(400).json({ error: 'El importe de pago debe ser mayor que cero.' });
 
-    const { updatedUser, createdParentInfo, linkedExistingParentInfo } = await prisma.$transaction(async (transaction) => {
+    const { updatedUser, createdParentInfo, linkedExistingParentInfo, previousEmail } = await prisma.$transaction(async (transaction) => {
+      const student = await transaction.user.findUnique({ where: { id: studentId, role: 'STUDENT' }, select: { email: true } });
+      if (!student) throw new CredentialsError(404, 'Alumno no encontrado.');
       let resolvedParentId: string | null | undefined = parentId !== undefined ? (parentId || null) : undefined;
       let createdParentInfo: { id: string; email: string; name: string } | null = null;
       let linkedExistingParentInfo: { id: string; email: string; name: string } | null = null;
@@ -542,51 +561,32 @@ router.put('/:id', authenticateToken, requireTeacher, async (req, res) => {
         }
       });
 
-      return { updatedUser, createdParentInfo, linkedExistingParentInfo };
-    });
+      if (billingPeriod !== undefined || billingAmount !== undefined) {
+        const activeEnrollment = await transaction.academyEnrollment.findFirst({ where: { studentId, endDate: null }, orderBy: { startDate: 'desc' } });
+        if (!activeEnrollment) {
+          throw new CredentialsError(400, 'No hay una matrícula activa donde actualizar el importe.');
+        }
 
-    if (billingPeriod !== undefined || billingAmount !== undefined) {
-      const activeEnrollment = await prisma.academyEnrollment.findFirst({ where: { studentId, endDate: null }, orderBy: { startDate: 'desc' } });
-      if (!activeEnrollment) {
-        return res.status(400).json({ error: 'No hay una matrícula activa donde actualizar el importe.' });
-      }
+        const newBillingAmount = billingAmount !== undefined ? Number(billingAmount) : activeEnrollment.monthlyFee;
 
-      const now = new Date();
-      const currentMonth = now.getMonth() + 1;
-      const currentYear = now.getFullYear();
-      const newBillingAmount = billingAmount !== undefined ? Number(billingAmount) : activeEnrollment.monthlyFee;
-
-      await prisma.$transaction([
-        prisma.academyEnrollment.update({
+        await transaction.academyEnrollment.update({
           where: { id: activeEnrollment.id },
           data: {
             billingPeriod: billingPeriod || activeEnrollment.billingPeriod,
             monthlyFee: newBillingAmount
           }
-        }),
-        prisma.paymentStatus.updateMany({
-          where: {
-            studentId,
-            isPaid: false,
-            OR: [
-              { enrollmentId: activeEnrollment.id },
-              { enrollmentId: null }
-            ],
-            AND: [{
-              OR: [
-                { year: { gt: currentYear } },
-                { year: currentYear, month: { gte: currentMonth } }
-              ]
-            }]
-          },
-          data: { amount: newBillingAmount, enrollmentId: activeEnrollment.id }
-        })
-      ]);
-      await ensureStudentPaymentScheduleById(prisma, studentId);
-    }
+        });
+        await ensureStudentPaymentScheduleById(transaction, studentId);
+      }
+
+      return { updatedUser, createdParentInfo, linkedExistingParentInfo, previousEmail: student.email };
+    });
+
+    const delivery = await notifyAccountEmailChange(prisma, 'STUDENT', previousEmail, updatedUser, sendCredentialsEmail);
 
     res.json({
       message: 'Alumno actualizado con éxito',
+      ...delivery,
       student: {
         id: updatedUser.id,
         email: updatedUser.email,
@@ -609,6 +609,7 @@ router.put('/:id', authenticateToken, requireTeacher, async (req, res) => {
       linkedExistingParent: linkedExistingParentInfo
     });
   } catch (error) {
+    if (error instanceof CredentialsError) return res.status(error.status).json({ error: error.message });
     console.error('Error al actualizar alumno:', error);
     res.status(500).json({ error: 'Error al actualizar alumno' });
   }
@@ -640,4 +641,7 @@ router.delete('/:id', authenticateToken, requireTeacher, async (req, res) => {
   }
 });
 
-export default router;
+return router;
+};
+
+export default createStudentsRouter(new PrismaClient());

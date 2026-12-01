@@ -5,10 +5,12 @@ import {
   CheckCircle2,
   Clock3,
   Download,
-  ExternalLink
+  ExternalLink,
+  MessageSquare
 } from 'lucide-react';
 import TaskDeliveryReviewModal, { type TaskForReview } from './TaskDeliveryReviewModal';
 import StudentCompetencyGrades from './StudentCompetencyGrades';
+import StudentExamGrades from './StudentExamGrades';
 import { generateReportCardPDF, type ReportCardData, type ReportCardTaskItem } from '../utils/reportCard';
 import { getCategoryLabel } from '../utils/skillCategories';
 import { useParent } from '../context/ParentContext';
@@ -60,7 +62,6 @@ const StudentGradesTab: React.FC<{ courseId: string; courseTitle?: string }> = (
 
   const currentTermInfo = termGradesData?.[selectedTerm];
   const isOnline = studentInfo?.modality === 'ONLINE';
-  const hasBothExamGrades = typeof currentTermInfo?.middleExamGrade === 'number' && typeof currentTermInfo?.finalExamGrade === 'number';
 
   // Descargar Boletín Trimestral PDF
   const handleDownloadReportCard = () => {
@@ -194,26 +195,14 @@ const StudentGradesTab: React.FC<{ courseId: string; courseTitle?: string }> = (
         />}
 
         {!isOnline && currentTermInfo && (
-          <div className="grades-summary-grid">
-            {[
-              ['MIDDLE TERM', currentTermInfo.middleExamGrade, 'Examen parcial (35%)'],
-              ['FINAL TERM', currentTermInfo.finalExamGrade, 'Examen final (35%)'],
-              ['MEDIA TAREAS', currentTermInfo.tasksAverage, 'Prácticas (30%)'],
-              ['NOTA GLOBAL', hasBothExamGrades ? currentTermInfo.overallGrade : null, 'Nota ponderada']
-            ].map(([label, value, subtitle]) => (
-              <div key={label} style={{ padding: '0.75rem', background: label === 'NOTA GLOBAL' ? 'var(--primary-light)' : 'var(--surface)', borderRadius: '8px', border: `1px solid ${label === 'NOTA GLOBAL' ? 'var(--primary-border)' : 'var(--border)'}`, textAlign: 'center' }}>
-                <span style={{ fontSize: '0.7rem', color: label === 'NOTA GLOBAL' ? 'var(--primary-text)' : 'var(--text-muted)', display: 'block', fontWeight: 700 }}>{label}</span>
-                <strong style={{ fontSize: '1.1rem', color: label === 'NOTA GLOBAL' ? 'var(--primary-text)' : 'var(--text-main)', display: 'block', marginTop: '0.2rem' }}>{typeof value === 'number' ? `${value.toFixed(1)} / 10` : '- / 10'}</strong>
-                <small style={{ display: 'block', marginTop: '0.15rem', color: 'var(--text-muted)', fontSize: '0.68rem' }}>{subtitle}</small>
-              </div>
-            ))}
-          </div>
+          <StudentExamGrades key={`${courseId}-${selectedStudentId}-${selectedTerm}`} grades={currentTermInfo} />
         )}
 
         {/* Observaciones del profesor */}
         {currentTermInfo?.observations && (
           <div style={{ padding: '0.75rem 1rem', background: 'var(--surface-alt)', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '0.85rem', color: 'var(--text-main)', fontStyle: 'italic' }}>
-            💬 Observaciones pedagógicas del profesor: "{currentTermInfo.observations}"
+            <MessageSquare size={15} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--primary)', verticalAlign: 'middle', marginRight: '0.4rem' }} />
+            Observaciones del profesor: "{currentTermInfo.observations}"
           </div>
         )}
       </div>
@@ -374,7 +363,8 @@ const StudentGradesTab: React.FC<{ courseId: string; courseTitle?: string }> = (
 
                   {task.taskFeedback && (
                     <div style={{ marginTop: '0.45rem', padding: '0.4rem 0.65rem', background: '#f8fafc', borderRadius: '6px', fontSize: '0.8rem', color: 'var(--text-muted)', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
-                      💬 <strong>Feedback global:</strong> "{task.taskFeedback}"
+                      <MessageSquare size={14} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--primary)', verticalAlign: 'middle', marginRight: '0.4rem' }} />
+                      <strong>Feedback del profesor:</strong> "{task.taskFeedback}"
                     </div>
                   )}
 
