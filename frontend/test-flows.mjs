@@ -628,8 +628,221 @@ async function checkReportCard() {
   } finally { await context.close(); }
 }
 
+async function checkStudentEmail(role, viewport) {
+  const student = {
+    id: 'student', email: 'old@example.invalid', status: 'ACTIVE',
+    modality: 'PRESENCIAL', profile: { firstName: 'Test', lastName: 'Student' }
+  };
+  let editFails = false;
+  let resendFails = true;
+  let resendCount = 0;
+  const warning = 'La ficha y el correo se han guardado, pero no se pudo completar el envío de credenciales.';
+  const { context, page, errors } = await prepare(role, viewport, async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/students' && request.method() === 'GET') return route.fulfill({ json: [student] });
+    if (path === '/api/students/parents') return route.fulfill({ json: [] });
+    if (path === '/api/students/student' && request.method() === 'PUT') {
+      student.email = request.postDataJSON().email;
+      return route.fulfill({ json: { credentialsSent: !editFails, ...(editFails ? { warning } : {}) } });
+    }
+    if (path === '/api/students/student/credentials') {
+      resendCount++;
+      return resendFails
+        ? route.fulfill({ status: 502, json: { error: 'No se pudo completar el envío. Revisa la dirección y reintenta.' } })
+        : route.fulfill({ json: { message: 'Nuevas credenciales enviadas al correo actual del alumno.', credentialsSent: true } });
+    }
+    throw new Error(`Unexpected student email test request: ${request.method()} ${path}`);
+  });
+  page.on('dialog', dialog => dialog.accept());
+  const editEmail = async email => {
+    await page.getByTitle('Editar ficha de alumno', { exact: true }).filter({ visible: true }).click();
+    const modal = page.locator('.modal-card:visible');
+    await expect(modal).toContainText('será su nuevo usuario');
+    await modal.locator('input[type="email"]').first().fill(email);
+    await modal.getByRole('button', { name: 'Guardar Cambios' }).click();
+    await expect(modal).toHaveCount(0);
+  };
+  try {
+    await mount(page, '/src/pages/StudentsManagement.tsx', {}, false, true);
+    await editEmail('new@example.invalid');
+    await expect(page.getByRole('status')).toContainText('Nuevas credenciales enviadas al correo actualizado');
+    editFails = true;
+    await editEmail('corrected@example.invalid');
+    const issue = page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Reintentar envío' }) });
+    await expect(issue).toContainText(warning);
+    await page.getByRole('button', { name: 'Reintentar envío' }).click();
+    await expect(issue).toContainText('Revisa la dirección y reintenta');
+    resendFails = false;
+    await page.getByRole('button', { name: 'Reintentar envío' }).click();
+    await expect(issue).toHaveCount(0);
+    assert.equal(resendCount, 2);
+
+    await page.getByTitle('Ver ficha completa', { exact: true }).filter({ visible: true }).click();
+    const card = page.locator('.modal-card:visible');
+    await expect(card).toContainText('corrected@example.invalid');
+    await card.getByRole('button', { name: 'Reenviar credenciales' }).click();
+    await expect.poll(() => resendCount).toBe(3);
+    await expect(card.getByRole('button', { name: 'Reenviar credenciales' })).toBeEnabled();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'no horizontal overflow');
+    await card.getByRole('button', { name: 'Cerrar', exact: true }).click();
+
+    student.status = 'INACTIVE';
+    await mount(page, '/src/pages/StudentsManagement.tsx', {}, false, true);
+    await page.getByTitle('Ver ficha completa', { exact: true }).filter({ visible: true }).click();
+    await expect(page.locator('.modal-card:visible').getByRole('button', { name: 'Reenviar credenciales' })).toHaveCount(0);
+    assert.deepEqual(errors, []);
+    checks++;
+    console.log(`PASS student email ${role}/${viewport.width}: new email, delivery warning, retry and active-only resend`);
+  } finally { await context.close(); }
+}
+
+async function checkManagedEmail(config, viewport, role = 'ADMIN') {
+  const { resource, component, editTitle, viewTitle, responseKey } = config;
+  const account = {
+    id: 'viewer', email: 'old@example.invalid', status: 'ACTIVE', children: [],
+    profile: { firstName: 'Test', lastName: resource }
+  };
+  let failEdit = false;
+  let failResend = true;
+  let resendCount = 0;
+  const warning = 'Los datos y el correo se han guardado, pero no se pudo completar el envío de credenciales.';
+  const { context, page, errors } = await prepare(role, viewport, async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === `/api/${resource}` && request.method() === 'GET') return route.fulfill({ json: [account] });
+    if (path === `/api/${resource}/viewer` && request.method() === 'PUT') {
+      account.email = request.postDataJSON().email;
+      return route.fulfill({ json: { [responseKey]: account, credentialsSent: !failEdit, ...(failEdit ? { warning } : {}) } });
+    }
+    if (path === `/api/${resource}/viewer/credentials` && request.method() === 'POST') {
+      resendCount++;
+      return failResend
+        ? route.fulfill({ status: 502, json: { error: 'No se pudo completar el envío. Revisa la dirección y reintenta.' } })
+        : route.fulfill({ json: { credentialsSent: true } });
+    }
+    throw new Error(`Unexpected managed email request: ${request.method()} ${path}`);
+  });
+  page.on('dialog', dialog => dialog.accept());
+  const editEmail = async email => {
+    await page.getByTitle(editTitle, { exact: true }).filter({ visible: true }).click();
+    await expect(page.getByText('Si cambias el correo, será el nuevo usuario', { exact: false })).toBeVisible();
+    await page.locator('form input[type="email"]').fill(email);
+    await page.getByRole('button', { name: 'Guardar cambios', exact: true }).click();
+    await expect(page.locator('form')).toHaveCount(0);
+  };
+  try {
+    await mount(page, `/src/pages/${component}.tsx`, {});
+    await editEmail('new@example.invalid');
+    await expect(page.getByText(/Nuevas credenciales enviadas al nuevo correo/)).toBeVisible();
+    if (resource === 'admins') assert.equal(await page.evaluate(() => localStorage.getItem('userEmail')), account.email);
+    failEdit = true;
+    await editEmail('corrected@example.invalid');
+    const issue = page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Reintentar envío' }) });
+    await expect(issue).toContainText(warning);
+    await issue.getByRole('button', { name: 'Reintentar envío' }).click();
+    await expect(issue).toContainText('Revisa la dirección y reintenta');
+    failResend = false;
+    await issue.getByRole('button', { name: 'Reintentar envío' }).click();
+    await expect(issue).toHaveCount(0);
+    assert.equal(resendCount, 2);
+    await page.getByTitle(viewTitle, { exact: true }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: 'Reenviar credenciales' }).click();
+    await expect(page.getByRole('status')).toContainText('Credenciales enviadas');
+    assert.equal(resendCount, 3);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'no horizontal overflow');
+    await page.locator('.modal-close').last().click();
+    account.status = 'INACTIVE';
+    await mount(page, `/src/pages/${component}.tsx`, {});
+    await page.getByTitle(viewTitle, { exact: true }).filter({ visible: true }).click();
+    await expect(page.getByRole('button', { name: 'Reenviar credenciales' })).toHaveCount(0);
+    assert.deepEqual(errors, []);
+    checks++;
+    console.log(`PASS ${resource} email ${role}/${viewport.width}: updated login, warning, retry and active-only resend`);
+  } finally { await context.close(); }
+}
+
+async function checkSettingsEmail(role, viewport) {
+  const account = {
+    id: 'viewer', role, email: 'old@example.invalid', status: 'ACTIVE',
+    profile: { firstName: 'Test', lastName: role }
+  };
+  let failEdit = false;
+  let failResend = true;
+  let resendCount = 0;
+  let releaseResend;
+  const warning = 'Los datos y el correo se han guardado, pero no se pudo completar el envío de credenciales.';
+  const { context, page, errors } = await prepare(role, viewport, async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/auth/me') return route.fulfill({ json: account });
+    if (path === '/api/auth/me/profile' && request.method() === 'PUT') {
+      account.email = request.postDataJSON().email.trim().toLowerCase();
+      return route.fulfill({ json: { email: account.email, profile: account.profile, credentialsSent: !failEdit, ...(failEdit ? { warning } : {}) } });
+    }
+    if (path === '/api/auth/me/credentials' && request.method() === 'POST') {
+      resendCount++;
+      if (failResend) await new Promise(resolve => { releaseResend = resolve; });
+      return failResend
+        ? route.fulfill({ status: 502, json: { error: 'No se pudo completar el envío. Revisa la dirección y reintenta.' } })
+        : route.fulfill({ json: { credentialsSent: true } });
+    }
+    throw new Error(`Unexpected settings email request: ${request.method()} ${path}`);
+  });
+  page.on('dialog', dialog => dialog.accept());
+  try {
+    await mount(page, '/src/components/SettingsModal.tsx', {});
+    await expect(page.locator('input[type="email"]')).toHaveValue(account.email);
+    await page.locator('input[type="email"]').fill('new@example.invalid');
+    await page.getByRole('button', { name: 'Guardar Cambios' }).click();
+    await expect(page.getByText('Perfil actualizado. Tu usuario es el nuevo correo', { exact: false })).toBeVisible();
+    assert.equal(await page.evaluate(() => localStorage.getItem('userEmail')), account.email);
+    failEdit = true;
+    await page.locator('input[type="email"]').fill('corrected@example.invalid');
+    await page.getByRole('button', { name: 'Guardar Cambios' }).click();
+    const issue = page.getByRole('alert');
+    await expect(issue).toContainText(warning);
+    assert.equal(await page.evaluate(() => localStorage.getItem('userEmail')), account.email);
+    await page.getByRole('button', { name: 'Reintentar envío' }).click();
+    await expect(page.getByRole('button', { name: 'Enviando...' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Guardar Cambios' })).toBeDisabled();
+    await expect.poll(() => typeof releaseResend).toBe('function');
+    releaseResend();
+    await expect(issue).toContainText('Revisa la dirección y reintenta');
+    failResend = false;
+    await page.getByRole('button', { name: 'Reintentar envío' }).click();
+    await expect(issue).toHaveCount(0);
+    await expect(page.getByText('Credenciales enviadas. Utiliza el correo guardado', { exact: false })).toBeVisible();
+    assert.equal(resendCount, 2);
+    await page.getByRole('button', { name: 'Seguridad', exact: true }).click();
+    await page.getByRole('button', { name: 'Reenviar credenciales' }).click();
+    await expect(page.getByRole('status')).toContainText('Credenciales enviadas');
+    assert.equal(resendCount, 3);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'no horizontal overflow');
+    assert.deepEqual(errors, []);
+    checks++;
+    console.log(`PASS settings email ${role}/${viewport.width}: new login, local session update, visible failure and self retry`);
+  } finally { await context.close(); }
+}
+
 try {
-  if (process.argv.includes('--student-counts')) {
+  if (process.argv.includes('--account-email')) {
+    const managementPages = [
+      { resource: 'parents', component: 'ParentsManagement', editTitle: 'Editar', viewTitle: 'Ver ficha', responseKey: 'parent' },
+      { resource: 'teachers', component: 'TeachersManagement', editTitle: 'Editar ficha', viewTitle: 'Ver ficha', responseKey: 'teacher' },
+      { resource: 'admins', component: 'AdminsManagement', editTitle: 'Editar ficha de administrador', viewTitle: 'Ver ficha de administrador', responseKey: 'admin' }
+    ];
+    for (const viewport of [{ width: 1366, height: 900 }, { width: 390, height: 844 }]) {
+      for (const role of ['ADMIN', 'TEACHER']) await checkStudentEmail(role, viewport);
+      for (const config of managementPages) await checkManagedEmail(config, viewport);
+      await checkManagedEmail(managementPages[0], viewport, 'TEACHER');
+      for (const role of ['STUDENT', 'PARENT', 'TEACHER', 'ADMIN']) await checkSettingsEmail(role, viewport);
+    }
+  } else if (process.argv.includes('--student-email')) {
+    for (const viewport of [{ width: 1366, height: 900 }, { width: 390, height: 844 }]) {
+      for (const role of ['ADMIN', 'TEACHER']) await checkStudentEmail(role, viewport);
+    }
+  } else if (process.argv.includes('--student-counts')) {
     await checkStudentCounts();
   } else if (process.argv.includes('--report-card')) {
     await checkReportCard();

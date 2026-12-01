@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import CustomSelect from "../components/CustomSelect";
+import CredentialsNotice, { EmailCredentialsHint, type CredentialIssue } from "../components/CredentialsNotice";
 
 interface Parent {
   id: string;
@@ -99,6 +100,9 @@ const ParentsManagement: React.FC = () => {
   const [viewing, setViewing] = useState<Parent | null>(null);
   const [deleting, setDeleting] = useState<Parent | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [sendingCredentials, setSendingCredentials] = useState(false);
+  const [credentialIssue, setCredentialIssue] = useState<CredentialIssue | null>(null);
   const [notification, setNotification] = useState<{
     text: string;
     type: "success" | "error";
@@ -158,6 +162,8 @@ const ParentsManagement: React.FC = () => {
   };
   const saveParent = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (saving || sendingCredentials) return;
+    setSaving(true);
     try {
       const response = await fetch(
         `${apiUrl}/api/parents${editing ? `/${editing.id}` : ""}`,
@@ -170,15 +176,22 @@ const ParentsManagement: React.FC = () => {
       const data = await response.json();
       if (!response.ok)
         return toast(data.error || "No se pudo guardar el tutor", "error");
-      toast(
+      if (editing && data.credentialsSent === false) {
+        setCredentialIssue({ id: editing.id, warning: data.warning });
+      } else if (editing && data.credentialsSent === true) {
+        setCredentialIssue((current) => current?.id === editing.id ? null : current);
+      }
+      toast(data.warning || (data.credentialsSent === true ? "Tutor actualizado. Nuevas credenciales enviadas al nuevo correo." :
         editing
           ? "Tutor actualizado correctamente."
-          : data.message || "Tutor creado. Queda pendiente de alta; no se han enviado credenciales.",
-      );
+          : data.message || "Tutor creado. Queda pendiente de alta; no se han enviado credenciales."),
+        data.credentialsSent === false ? "error" : "success");
       closeForm();
       fetchParents();
     } catch {
       toast("Error de conexión", "error");
+    } finally {
+      setSaving(false);
     }
   };
   const toggleStatus = async (parent: Parent) => {
@@ -234,6 +247,7 @@ const ParentsManagement: React.FC = () => {
 
   return (
     <div className="page-container parents-management">
+      {credentialIssue && <CredentialsNotice key={credentialIssue.id} endpoint={`/api/parents/${credentialIssue.id}/credentials`} warning={credentialIssue.warning} disabled={saving || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => setCredentialIssue(null)} />}
       {notification && (
         <div
           style={{
@@ -639,6 +653,7 @@ const ParentsManagement: React.FC = () => {
               <X size={20} />
             </button>
             <h2>Ficha del Tutor</h2>
+            {canManageParents && viewing.status === "ACTIVE" && <CredentialsNotice key={viewing.id} endpoint={`/api/parents/${viewing.id}/credentials`} disabled={saving || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => setCredentialIssue((current) => current?.id === viewing.id ? null : current)} />}
             <p>
               <strong>Nombre:</strong> {viewing.profile?.firstName}{" "}
               {viewing.profile?.lastName}
@@ -696,6 +711,7 @@ const ParentsManagement: React.FC = () => {
               <X size={20} />
             </button>
             <h2>{editing ? "Editar Tutor" : "Nuevo Tutor"}</h2>
+            {editing && <EmailCredentialsHint active={editing.status === "ACTIVE"} />}
             <form
               onSubmit={saveParent}
               style={{ display: "grid", gap: "1rem" }}
@@ -744,8 +760,8 @@ const ParentsManagement: React.FC = () => {
                 <button type="button" onClick={closeForm}>
                   Cancelar
                 </button>
-                <button className="btn-primary" type="submit">
-                  {editing ? "Guardar cambios" : "Crear tutor"}
+                <button className="btn-primary" type="submit" disabled={saving || sendingCredentials}>
+                  {saving ? "Guardando..." : editing ? "Guardar cambios" : "Crear tutor"}
                 </button>
               </div>
             </form>
