@@ -2,10 +2,11 @@ import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { authenticateToken, requireTeacher, requireAdmin } from '../middleware/auth';
-import { sendAccountReactivationEmail, sendTeacherWelcomeEmail } from '../services/email';
+import { sendAccountReactivationEmail, sendTeacherWelcomeEmail, sendPasswordResetEmail } from '../services/email';
+import { CredentialsError, notifyAccountEmailChange, sendAccountCredentials } from '../services/accountCredentials';
 
+export const createTeachersRouter = (prisma: PrismaClient, sendCredentialsEmail = sendPasswordResetEmail) => {
 const router = Router();
-const prisma = new PrismaClient();
 
 const teacherSelect = {
   id: true,
@@ -85,6 +86,19 @@ router.post('/', authenticateToken, requireAdmin, async (req, res) => {
   }
 });
 
+router.post('/:id/credentials', authenticateToken, requireAdmin, async (req, res) => {
+  const teacherId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  try {
+    await sendAccountCredentials(prisma, teacherId, { role: 'TEACHER' }, sendCredentialsEmail);
+    return res.json({ message: 'Nuevas credenciales enviadas al correo actual del profesor.', credentialsSent: true });
+  } catch (error) {
+    console.error('Error al reenviar credenciales del profesor:', error);
+    return res.status(error instanceof CredentialsError ? error.status : 502).json({
+      error: error instanceof CredentialsError ? error.message : 'No se pudo completar el envío. Revisa la dirección y reintenta; si persiste, contacta con soporte.'
+    });
+  }
+});
+
 router.put('/:id', authenticateToken, requireAdmin, async (req, res) => {
   const teacherId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { firstName, lastName, email, dni, phone, birthDate } = req.body;
@@ -93,6 +107,8 @@ router.put('/:id', authenticateToken, requireAdmin, async (req, res) => {
   }
 
   try {
+    const existing = await prisma.user.findUnique({ where: { id: teacherId, role: 'TEACHER' }, select: { email: true } });
+    if (!existing) return res.status(404).json({ error: 'Profesor no encontrado.' });
     const existingUser = await prisma.user.findFirst({
       where: { email: email.trim().toLowerCase(), role: 'TEACHER', NOT: { id: teacherId } }
     });
@@ -111,7 +127,8 @@ router.put('/:id', authenticateToken, requireAdmin, async (req, res) => {
       },
       select: teacherSelect
     });
-    res.json({ message: 'Profesor actualizado con éxito', teacher });
+    const delivery = await notifyAccountEmailChange(prisma, 'TEACHER', existing.email, teacher, sendCredentialsEmail);
+    res.json({ message: 'Profesor actualizado con éxito', teacher, ...delivery });
   } catch (error) {
     console.error('Error al actualizar profesor:', error);
     res.status(500).json({ error: 'Error al actualizar el profesor' });
@@ -262,4 +279,7 @@ router.put('/:id/assigned-courses', authenticateToken, requireAdmin, async (req,
   }
 });
 
-export default router;
+return router;
+};
+
+export default createTeachersRouter(new PrismaClient());

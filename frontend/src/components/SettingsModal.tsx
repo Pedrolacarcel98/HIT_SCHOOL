@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User, X, CheckCircle, AlertCircle, Eye, EyeOff, ShieldCheck, UserCircle, Save } from 'lucide-react';
+import CredentialsNotice, { EmailCredentialsHint } from './CredentialsNotice';
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -31,6 +32,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [credentialsWarning, setCredentialsWarning] = useState('');
+  const [accountActive, setAccountActive] = useState(false);
+  const [sendingCredentials, setSendingCredentials] = useState(false);
 
   const roleLabel = accountRole === 'ADMIN' ? 'Administrador' : accountRole === 'TEACHER' ? 'Profesor' : accountRole === 'PARENT' ? 'Padre / Tutor' : 'Estudiante';
   const showAdministrativeData = accountRole === 'STUDENT';
@@ -56,6 +60,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         const data = await res.json();
         setAccountEmail(data.email || 'Usuario');
         setAccountRole(data.role || 'STUDENT');
+        setAccountActive(data.status === 'ACTIVE');
         localStorage.setItem('userEmail', data.email || '');
         localStorage.setItem('userRole', data.role || 'STUDENT');
         setFirstName(data.profile?.firstName || '');
@@ -76,6 +81,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
 
   const handleSecuritySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || sendingCredentials) return;
     setError('');
     setSuccess('');
 
@@ -127,6 +133,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
 
   const handleProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || sendingCredentials) return;
     setError('');
     setSuccess('');
 
@@ -167,8 +174,16 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         setAccountEmail(data.email);
         localStorage.setItem('userEmail', data.email);
       }
-      setSuccess('Perfil actualizado con éxito.');
-      onClose();
+      if (data.credentialsSent === false) {
+        setCredentialsWarning(data.warning);
+      } else if (data.credentialsSent === true) {
+        setCredentialsWarning('');
+        setCurrentPassword('');
+        setSuccess('Perfil actualizado. Tu usuario es el nuevo correo y debes utilizar la nueva contraseña temporal enviada a esa dirección.');
+      } else if (!credentialsWarning) {
+        setSuccess('Perfil actualizado con éxito.');
+        onClose();
+      }
     } catch (err) {
       console.error(err);
       setError('Error de conexión con el servidor.');
@@ -288,6 +303,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         </div>
 
         {/* Alertas */}
+        {credentialsWarning && <CredentialsNotice endpoint="/api/auth/me/credentials" warning={credentialsWarning} disabled={loading || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => {
+          setCredentialsWarning('');
+          setCurrentPassword('');
+          setSuccess('Credenciales enviadas. Utiliza el correo guardado y la nueva contraseña temporal en el próximo inicio de sesión.');
+        }} />}
         {error && (
           <div style={{
             display: 'flex',
@@ -326,6 +346,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
 
         {activeTab === 'PROFILE' && (
           <form onSubmit={handleProfileSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+            <EmailCredentialsHint active={accountActive} />
             <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
               <div style={{ flex: '1 1 200px' }}>
                 <label style={{ display: 'block', marginBottom: '0.4rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>
@@ -418,7 +439,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
               <button type="button" onClick={onClose} style={{ padding: '0.65rem 1.15rem', borderRadius: '8px', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-main)', fontSize: '0.88rem', fontWeight: 600, cursor: 'pointer' }}>
                 Cerrar
               </button>
-              <button type="submit" disabled={loading} className="btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', padding: '0.65rem 1.35rem', fontSize: '0.88rem', opacity: loading ? 0.7 : 1 }}>
+              <button type="submit" disabled={loading || sendingCredentials} className="btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', padding: '0.65rem 1.35rem', fontSize: '0.88rem', opacity: loading ? 0.7 : 1 }}>
                 <Save size={18} /> {loading ? 'Guardando...' : 'Guardar Cambios'}
               </button>
             </div>
@@ -427,6 +448,10 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
 
         {activeTab === 'SECURITY' && (
           <form onSubmit={handleSecuritySubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+            {accountActive && !credentialsWarning && <CredentialsNotice endpoint="/api/auth/me/credentials" disabled={loading || sendingCredentials} onSendingChange={setSendingCredentials} onSent={() => {
+              setCurrentPassword('');
+              setSuccess('Credenciales enviadas. Utiliza el correo guardado y la nueva contraseña temporal en el próximo inicio de sesión.');
+            }} />}
             <div>
               <label style={{ display: 'block', marginBottom: '0.4rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>
                 Contraseña Actual
@@ -490,7 +515,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
               <button type="button" onClick={onClose} style={{ padding: '0.65rem 1.15rem', borderRadius: '8px', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-main)', fontSize: '0.88rem', fontWeight: 600, cursor: 'pointer' }}>
                 Cerrar
               </button>
-              <button type="submit" disabled={loading} className="btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', padding: '0.65rem 1.35rem', fontSize: '0.88rem', opacity: loading ? 0.7 : 1 }}>
+              <button type="submit" disabled={loading || sendingCredentials} className="btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', padding: '0.65rem 1.35rem', fontSize: '0.88rem', opacity: loading ? 0.7 : 1 }}>
                 <ShieldCheck size={18} /> {loading ? 'Guardando...' : 'Cambiar Contraseña'}
               </button>
             </div>

@@ -50,6 +50,16 @@ Las credenciales anteriores son datos de prueba y no envían correos reales. Sus
 
 `SUPPORT_EMAIL` es opcional y se muestra como contacto en el pie de los correos transaccionales. Si no se configura, el mensaje indica al destinatario que contacte con la administración de su academia.
 
+### Cambio del correo de una cuenta
+
+- En Gestión de Alumnos, Tutores, Profesores y Administradores, cambiar realmente el correo de una cuenta **activa** guarda la nueva dirección como usuario de acceso y envía a ella una nueva clave temporal. También se aplica al editar el propio correo en **Ajustes de Cuenta**. Editar otros campos o solo mayúsculas/espacios del correo no genera envíos.
+- La contraseña anterior solo se sustituye después de que el proveedor acepte el mensaje. Si el proveedor rechaza el envío, el correo nuevo queda guardado y la contraseña vigente se mantiene: se puede acceder con el correo nuevo y la clave anterior. Se muestra un aviso y la opción **Reintentar envío**; también está disponible **Reenviar credenciales** en las fichas de cuentas activas y en la pestaña **Seguridad** de los ajustes propios. No es necesario dar de baja y alta la cuenta.
+- Los permisos se mantienen: profesores y administradores gestionan alumnos/tutores; solo administradores gestionan profesores/administradores. En ajustes cada usuario solo puede actualizar o reenviar las credenciales de su propia cuenta. El reenvío usa el identificador de cuenta, sin afectar a otros alumnos que compartan correo.
+- Para cuentas de baja o pendientes, editar guarda el correo sin enviar credenciales ni cambiar la clave. Los flujos de alta, baja y recuperación de contraseña no se modifican.
+- Si otro proceso cambia la cuenta durante el envío, no se sobrescribe su contraseña y se avisa del conflicto. En ese caso una clave enviada puede no haberse activado; actualizar la ficha y reintentar.
+- La aceptación del proveedor no garantiza la entrega en bandeja de entrada. Si falta el mensaje, revisar spam, cuota y registros del proveedor antes de volver a enviarlo. Cada reenvío correcto genera una contraseña nueva.
+- No requiere migraciones ni semillas. Pruebas aisladas desde `backend`: `npx ts-node test-student-email.ts` y `npx ts-node test-account-email.ts`. Pruebas de interfaz desde `frontend`: `npm run test:flows -- --account-email`, con Vite en `http://127.0.0.1:4173` o la URL indicada en `TEST_FRONTEND_URL`. Las pruebas simulan los envíos; no utilizan datos reales.
+
 ---
 
 ## 🐳 4. Levantar el Entorno con Docker Compose
