@@ -4,7 +4,12 @@ import { authenticateToken, requireTeacher, requireAdmin, AuthRequest } from '..
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
-import { sendBoardPostNotification } from '../services/email';
+import {
+  EmailSendError,
+  isEmailQuotaExhausted,
+  prefetchBoardPostInlineImage,
+  sendBoardPostNotification
+} from '../services/email';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -554,39 +559,73 @@ router.post('/:id/posts', authenticateToken, requireTeacher, verifyCourseAccess,
 
       for (const enrollment of course.enrollments) {
         const student = enrollment.student;
-        if (student.status === 'ACTIVE' && student.email !== course.teacher.email) {
-          recipients.set(student.email.toLowerCase(), {
-            email: student.email,
+        const studentEmail = student.email?.trim();
+        if (student.status === 'ACTIVE' && studentEmail && studentEmail.toLowerCase() !== course.teacher.email.trim().toLowerCase()) {
+          recipients.set(studentEmail.toLowerCase(), {
+            email: studentEmail,
             firstName: student.profile?.firstName || 'alumno'
           });
         }
 
         const parent = student.parent;
-        if (parent?.status === 'ACTIVE' && parent.email !== course.teacher.email) {
-          recipients.set(parent.email.toLowerCase(), {
-            email: parent.email,
+        const parentEmail = parent?.email?.trim();
+        if (parent?.status === 'ACTIVE' && parentEmail && parentEmail.toLowerCase() !== course.teacher.email.trim().toLowerCase()) {
+          recipients.set(parentEmail.toLowerCase(), {
+            email: parentEmail,
             firstName: parent.profile?.firstName || 'tutor'
           });
         }
       }
 
-      const notifications = await Promise.allSettled(
-        Array.from(recipients.values()).map(recipient => sendBoardPostNotification(
-          recipient.email,
-          recipient.firstName,
-          course.title,
-          teacherName,
-          content,
-          courseUrl,
-          notificationMediaUrl,
-          post.mediaType,
-          notificationMediaLinkUrl,
-          notificationMediaInlineUrl
-        ))
-      );
-      const failedNotifications = notifications.filter(result => result.status === 'rejected');
-      if (failedNotifications.length > 0) {
-        console.error(`No se pudieron enviar ${failedNotifications.length} notificaciones del tablón para el curso ${course.id}:`, failedNotifications.map(result => result.reason));
+      const recipientList = Array.from(recipients.values());
+      if (recipientList.length > 0 && !isEmailQuotaExhausted()) {
+        // Despachar en segundo plano de forma SECUENCIAL (sin bloquear la respuesta HTTP ni generar ráfagas 429)
+        void (async () => {
+          try {
+            const preloadedInlineImage = await prefetchBoardPostInlineImage(notificationMediaInlineUrl, post.mediaType);
+            let sent = 0;
+            let failed = 0;
+
+            for (const recipient of recipientList) {
+              try {
+                await sendBoardPostNotification(
+                  recipient.email,
+                  recipient.firstName,
+                  course.title,
+                  teacherName,
+                  content,
+                  courseUrl,
+                  notificationMediaUrl,
+                  post.mediaType,
+                  notificationMediaLinkUrl,
+                  notificationMediaInlineUrl,
+                  preloadedInlineImage
+                );
+                sent += 1;
+              } catch (error) {
+                failed += 1;
+                if (error instanceof EmailSendError && error.code === 'QUOTA_EXCEEDED') {
+                  console.error(
+                    `[boardPostNotifications] Cuota de correo agotada en anuncio del curso ${course.id} (${sent}/${recipientList.length} enviados). Se detiene el resto.`
+                  );
+                  return;
+                }
+                console.error(
+                  `[boardPostNotifications] Error notificando a ${recipient.email} en curso ${course.id}:`,
+                  error instanceof Error ? error.message : error
+                );
+              }
+            }
+
+            if (failed > 0) {
+              console.warn(`[boardPostNotifications] Anuncio curso ${course.id}: ${sent} enviados, ${failed} fallidos.`);
+            }
+          } catch (bgError) {
+            console.error(`[boardPostNotifications] Error inesperado notificando anuncio del curso ${course.id}:`, bgError);
+          }
+        })();
+      } else if (recipientList.length > 0) {
+        console.warn(`[boardPostNotifications] Anuncio curso ${course.id} publicado sin envío de email por cuota temporalmente agotada.`);
       }
     }
 

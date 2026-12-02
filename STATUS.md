@@ -48,7 +48,15 @@
 
 ## 4. Registro de Sesión
 
-- **Sesión actual:** Diagnóstico del botón «Guardar y enviar credenciales» en Gestión de Alumnos.
+- **Sesión actual (2026-12-01):** Hotfix crítico anti-bucle infinito y rate-limiting en notificaciones por email (Resend) + instalación de Athlas adaptado a Antigravity.
+- **Acciones realizadas:**
+  - `backend/src/services/email.ts`: añadida cola global serializada (`EMAIL_MIN_INTERVAL_MS=600ms`, <=1,66 req/s bajo el límite de 2 req/s de Resend), distinción de `QUOTA_EXCEEDED` vs `429` puntual (máx. 1 reintento con `Retry-After`), cooldown automático de cuota (`EMAIL_QUOTA_COOLDOWN_MS=1h`), prevención de doble intento contra `smtp.resend.com` y `prefetchBoardPostInlineImage` para descargar imágenes inline una sola vez por anuncio.
+  - `backend/src/services/taskNotifications.ts`: reclamación atómica de `notificationSentAt` *antes* de enviar (erradica el bucle infinito cada 60 s ante fallos parciales), envío secuencial sin `Promise.allSettled`, corte inmediato en `QUOTA_EXCEEDED` y guardia anti-spam retroactivo (`TASK_NOTIFICATION_MAX_AGE_HOURS=24h`) para tareas antiguas pendientes.
+  - `backend/src/routes/courses.ts`: respuesta HTTP `201` inmediata al crear post en tablón; despacho asíncrono secuencial en segundo plano con imagen inline precargada y corte inmediato si la cuota está agotada.
+  - Validación: `npx tsc --noEmit` (exit 0), `npx prisma validate` (exit 0) y pruebas unitarias de fallo parcial, corte por cuota y tareas antiguas (>24h) superadas.
+- **Próximo paso:** Evaluar con el cliente el canal futuro de notificaciones (Web Push PWA / campanita In-App / proveedor email alternativo como Brevo o resumen diario) antes de formalizar ADR en Athlas.
+
+- **Sesión anterior:** Diagnóstico del botón «Guardar y enviar credenciales» en Gestión de Alumnos.
 - **Acciones realizadas:** En `frontend/src/pages/StudentsManagement.tsx`, el toast de error se eleva por encima del modal y anuncia el error con ARIA; las respuestas no JSON muestran el código HTTP. `npm run build` correcto; permanece el aviso de bundle grande de Vite. La causa concreta del `400` original aún debe leerse en el mensaje visible al repetir el alta.
 - **Próximo paso:** Repetir el alta que falla y usar el mensaje visible para corregir la validación concreta si corresponde.
 

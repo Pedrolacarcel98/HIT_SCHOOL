@@ -5,6 +5,88 @@ const supportEmail = process.env.SUPPORT_EMAIL || process.env.SMTP_REPLY_TO || '
 const replyToEmail = process.env.SMTP_REPLY_TO || supportEmail;
 const defaultFromAddress = process.env.SMTP_FROM || 'HitSchool <no-reply@hitschool.es>';
 const resendApiKey = process.env.RESEND_API_KEY || (process.env.SMTP_PASSWORD?.startsWith('re_') ? process.env.SMTP_PASSWORD : '');
+const smtpHost = (process.env.SMTP_HOST || '').trim().toLowerCase();
+const isResendSmtpHost = smtpHost.includes('resend.com');
+
+// Resend Free permite máx. 2 req/s: 600 ms entre envíos garantiza <= 1,66 req/s en todo el proceso.
+const EMAIL_MIN_INTERVAL_MS = Math.max(0, Number(process.env.EMAIL_MIN_INTERVAL_MS || 600));
+const EMAIL_QUOTA_COOLDOWN_MS = Math.max(60_000, Number(process.env.EMAIL_QUOTA_COOLDOWN_MS || 60 * 60 * 1000));
+
+export type EmailErrorCode = 'QUOTA_EXCEEDED' | 'RATE_LIMITED' | 'PROVIDER_ERROR';
+
+export class EmailSendError extends Error {
+  constructor(
+    message: string,
+    public readonly code: EmailErrorCode,
+    public readonly status?: number,
+    public readonly retryable: boolean = false
+  ) {
+    super(message);
+    this.name = 'EmailSendError';
+  }
+}
+
+export interface InlineImageAttachment {
+  cid: string;
+  content: Buffer;
+  contentType: string;
+}
+
+let emailQueueTail: Promise<void> = Promise.resolve();
+let lastEmailDispatchAt = 0;
+let quotaExhaustedUntil = 0;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export const isEmailQuotaExhausted = () => Date.now() < quotaExhaustedUntil;
+
+export const getEmailQuotaResetAt = () => (isEmailQuotaExhausted() ? new Date(quotaExhaustedUntil) : null);
+
+export const markEmailQuotaExhausted = (cooldownMs = EMAIL_QUOTA_COOLDOWN_MS) => {
+  quotaExhaustedUntil = Math.max(quotaExhaustedUntil, Date.now() + cooldownMs);
+};
+
+export const resetEmailLimiterStateForTests = () => {
+  lastEmailDispatchAt = 0;
+  quotaExhaustedUntil = 0;
+  emailQueueTail = Promise.resolve();
+};
+
+const enqueueEmailSend = <T>(task: () => Promise<T>): Promise<T> => {
+  const run = emailQueueTail.then(async () => {
+    const waitMs = EMAIL_MIN_INTERVAL_MS - (Date.now() - lastEmailDispatchAt);
+    if (waitMs > 0) {
+      await sleep(waitMs);
+    }
+    lastEmailDispatchAt = Date.now();
+    return task();
+  });
+
+  // Mantener la cola viva aunque una tarea falle
+  emailQueueTail = run.then(() => undefined, () => undefined);
+  return run;
+};
+
+const isQuotaErrorBody = (status: number, bodyText: string) => {
+  if (status !== 429 && status !== 403) return false;
+  const lower = bodyText.toLowerCase();
+  return (
+    lower.includes('daily_quota_exceeded') ||
+    lower.includes('monthly_quota_exceeded') ||
+    lower.includes('quota_exceeded') ||
+    lower.includes('daily sending limit') ||
+    lower.includes('monthly sending limit')
+  );
+};
+
+const parseRetryAfterMs = (headerValue: string | null): number => {
+  if (!headerValue) return 1200;
+  const seconds = Number(headerValue);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(seconds * 1000, 5000);
+  }
+  return 1200;
+};
 
 const transporter = process.env.SMTP_HOST
   ? nodemailer.createTransport({
@@ -33,60 +115,117 @@ interface TransactionalMailOptions {
   }>;
 }
 
+const sendViaResendApi = async (options: TransactionalMailOptions, attempt = 0): Promise<void> => {
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${resendApiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      from: defaultFromAddress,
+      to: [options.to],
+      reply_to: replyToEmail,
+      subject: options.subject,
+      text: options.text,
+      html: options.html,
+      ...(options.attachments && options.attachments.length > 0
+        ? {
+            attachments: options.attachments.map((att) => ({
+              filename: att.filename,
+              content: att.content.toString('base64'),
+              content_type: att.contentType,
+              ...(att.cid ? { content_id: att.cid } : {})
+            }))
+          }
+        : {})
+    })
+  });
+
+  if (response.ok) {
+    return;
+  }
+
+  const errorBody = await response.text();
+
+  if (isQuotaErrorBody(response.status, errorBody)) {
+    markEmailQuotaExhausted();
+    throw new EmailSendError(
+      `Cuota de Resend agotada (${response.status}): ${errorBody}`,
+      'QUOTA_EXCEEDED',
+      response.status,
+      false
+    );
+  }
+
+  // Rate limit puntual (2 req/s): reintento único respetando Retry-After
+  if (response.status === 429 && attempt === 0) {
+    const retryMs = parseRetryAfterMs(response.headers.get('retry-after'));
+    console.warn(`Rate-limit puntual en Resend (429), esperando ${retryMs}ms antes de un único reintento...`);
+    await sleep(retryMs);
+    lastEmailDispatchAt = Date.now();
+    return sendViaResendApi(options, attempt + 1);
+  }
+
+  if (response.status === 429) {
+    throw new EmailSendError(
+      `Rate-limit persistente en Resend (${response.status}): ${errorBody}`,
+      'RATE_LIMITED',
+      response.status,
+      false
+    );
+  }
+
+  throw new EmailSendError(
+    `Error API Resend (${response.status}): ${errorBody}`,
+    'PROVIDER_ERROR',
+    response.status,
+    response.status >= 500
+  );
+};
+
 const sendTransactionalMail = async (options: TransactionalMailOptions) => {
-  // Prioridad 1: API HTTPS de Resend (puerto 443, inmune a bloqueos de puertos SMTP en Google Cloud)
-  if (resendApiKey) {
-    try {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          from: defaultFromAddress,
-          to: [options.to],
-          reply_to: replyToEmail,
-          subject: options.subject,
-          text: options.text,
-          html: options.html,
-          ...(options.attachments && options.attachments.length > 0
-            ? {
-                attachments: options.attachments.map((att) => ({
-                  filename: att.filename,
-                  content: att.content.toString('base64'),
-                  content_type: att.contentType,
-                  ...(att.cid ? { content_id: att.cid } : {})
-                }))
-              }
-            : {})
-        })
-      });
-
-      if (response.ok) {
+  await enqueueEmailSend(async () => {
+    // Prioridad 1: API HTTPS de Resend (puerto 443, inmune a bloqueos de puertos SMTP en Google Cloud)
+    if (resendApiKey) {
+      try {
+        await sendViaResendApi(options);
         return;
+      } catch (apiError) {
+        if (apiError instanceof EmailSendError) {
+          // No repetir contra Resend SMTP si el fallo ya vino de cuota o del propio Resend
+          if (apiError.code === 'QUOTA_EXCEEDED' || isResendSmtpHost || !transporter) {
+            throw apiError;
+          }
+          console.warn(`${apiError.message}. Reintentando con SMTP alternativo distinto de Resend...`);
+        } else {
+          if (isResendSmtpHost || !transporter) {
+            throw new EmailSendError(
+              `Error de red conectando con Resend: ${apiError instanceof Error ? apiError.message : String(apiError)}`,
+              'PROVIDER_ERROR',
+              undefined,
+              true
+            );
+          }
+          console.warn('Error de red al conectar con API HTTPS de Resend, usando respaldo SMTP alternativo:', apiError);
+        }
       }
-
-      const errorBody = await response.text();
-      console.warn(`Aviso API Resend (${response.status}), reintentando por SMTP:`, errorBody);
-    } catch (apiError) {
-      console.warn('Error de red al conectar con API HTTPS de Resend, usando respaldo SMTP:', apiError);
     }
-  }
 
-  // Prioridad 2 / Respaldo: Transporte SMTP estándar (Nodemailer)
-  if (!transporter) {
-    throw new Error('Servicio de correo (Resend / SMTP) no configurado');
-  }
+    // Prioridad 2 / Respaldo: Transporte SMTP estándar (Nodemailer)
+    if (!transporter) {
+      throw new EmailSendError('Servicio de correo (Resend / SMTP) no configurado', 'PROVIDER_ERROR', undefined, false);
+    }
 
-  await transporter.sendMail({
-    from: defaultFromAddress,
-    replyTo: replyToEmail,
-    to: options.to,
-    subject: options.subject,
-    text: options.text,
-    html: options.html,
-    ...(options.attachments ? { attachments: options.attachments } : {})
+    await transporter.sendMail({
+      from: defaultFromAddress,
+      replyTo: replyToEmail,
+      to: options.to,
+      subject: options.subject,
+      text: options.text,
+      html: options.html,
+      ...(options.attachments ? { attachments: options.attachments } : {})
+    });
   });
 };
 
@@ -274,6 +413,35 @@ export const sendAccountReactivationEmail = async (
   });
 };
 
+export const prefetchBoardPostInlineImage = async (
+  mediaInlineUrl?: string | string[] | null,
+  mediaType?: string | null
+): Promise<InlineImageAttachment | null> => {
+  if (!mediaInlineUrl || !mediaType?.startsWith('image/')) {
+    return null;
+  }
+
+  const inlineUrls = Array.isArray(mediaInlineUrl) ? mediaInlineUrl : [mediaInlineUrl];
+  for (const inlineUrl of inlineUrls) {
+    try {
+      const mediaResponse = await fetch(inlineUrl);
+      const contentType = mediaResponse.headers.get('content-type') || '';
+      if (mediaResponse.ok && contentType.startsWith('image/')) {
+        return {
+          cid: 'board-post-image',
+          content: Buffer.from(await mediaResponse.arrayBuffer()),
+          contentType
+        };
+      }
+      console.warn(`No se pudo descargar la imagen del tablón desde ${inlineUrl} (${mediaResponse.status}, ${contentType}).`);
+    } catch (error) {
+      console.warn(`No se pudo descargar la imagen del tablón desde ${inlineUrl}:`, error);
+    }
+  }
+
+  return null;
+};
+
 export const sendBoardPostNotification = async (
   email: string,
   firstName: string,
@@ -284,34 +452,16 @@ export const sendBoardPostNotification = async (
   mediaUrl?: string | null,
   mediaType?: string | null,
   mediaLinkUrl?: string | null,
-  mediaInlineUrl?: string | string[] | null
+  mediaInlineUrl?: string | string[] | null,
+  preloadedInlineImage?: InlineImageAttachment | null
 ) => {
   const safeCourseTitle = escapeHtml(courseTitle);
   const safeTeacherName = escapeHtml(teacherName);
   const safeContent = escapeHtml(content).replace(/\r?\n/g, '<br>');
   const safeMediaLinkUrl = escapeHtml(mediaLinkUrl || mediaUrl || '');
-  let inlineImage: { cid: string; content: Buffer; contentType: string } | null = null;
-
-  if (mediaInlineUrl && mediaType?.startsWith('image/')) {
-    const inlineUrls = Array.isArray(mediaInlineUrl) ? mediaInlineUrl : [mediaInlineUrl];
-    for (const inlineUrl of inlineUrls) {
-      try {
-        const mediaResponse = await fetch(inlineUrl);
-        const contentType = mediaResponse.headers.get('content-type') || '';
-        if (mediaResponse.ok && contentType.startsWith('image/')) {
-          inlineImage = {
-            cid: 'board-post-image',
-            content: Buffer.from(await mediaResponse.arrayBuffer()),
-            contentType
-          };
-          break;
-        }
-        console.warn(`No se pudo descargar la imagen del tablón desde ${inlineUrl} (${mediaResponse.status}, ${contentType}).`);
-      } catch (error) {
-        console.warn(`No se pudo descargar la imagen del tablón desde ${inlineUrl}:`, error);
-      }
-    }
-  }
+  const inlineImage = preloadedInlineImage !== undefined
+    ? preloadedInlineImage
+    : await prefetchBoardPostInlineImage(mediaInlineUrl, mediaType);
 
   const mediaPreview = inlineImage
     ? `<p style="margin:20px 0;"><a href="${safeMediaLinkUrl}"><img src="cid:${inlineImage.cid}" alt="Imagen del anuncio" width="360" style="display:block;width:360px;max-width:100%;height:auto;border-radius:8px;"></a></p>`
