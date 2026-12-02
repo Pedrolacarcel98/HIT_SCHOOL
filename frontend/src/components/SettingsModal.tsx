@@ -170,6 +170,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         return;
       }
 
+      if (data.token) {
+        localStorage.setItem('token', data.token);
+      }
       if (data.email) {
         setAccountEmail(data.email);
         localStorage.setItem('userEmail', data.email);

@@ -48,7 +48,18 @@
 
 ## 4. Registro de Sesión
 
-- **Sesión actual (2026-12-01):** Hotfix crítico anti-bucle infinito y rate-limiting en notificaciones por email (Resend) + instalación de Athlas adaptado a Antigravity.
+- **Sesión actual (2026-12-02):** Resolución completa del reporte de cliente (recuperación de contraseña, enlaces directos a tareas, instrucciones visibles al alumno y botón explícito de entrega/adjuntos).
+- **Acciones realizadas:**
+  - `backend/src/routes/auth.ts`: búsqueda case-insensitive en `/login` y `/forgot-password`; `resolveForgotPasswordCandidate` con normalización sin tildes ni dobles espacios (y resolución directa cuando hay un único alumno con ese email, evitando fallos silenciosos); renovación de JWT en `PUT /api/auth/me/profile` al cambiar correo.
+  - `frontend/src/components/SettingsModal.tsx`: persistencia del JWT renovado tras actualizar el email propio.
+  - `backend/src/services/taskNotifications.ts`: enlaces de correo con `&taskId=<id>` para aterrizar directamente en la tarea.
+  - `frontend/src/components/StudentLayout.tsx`, `TeacherLayout.tsx` y `frontend/src/pages/Login.tsx`: preservación segura de `?redirect=...` al pasar por login (validando prefijo según rol contra open-redirect).
+  - `frontend/src/pages/StudentCourseView.tsx` y `frontend/src/components/StudentClassworkTab.tsx`: auto-despliegue de categoría y tarea + scroll y resaltado al llegar por `?taskId=...` (cambiando a `completed` si ya está terminada); visualización de `task.description` (instrucciones del profesor) en la tarjeta y en el modal del paso; botón explícito **«Entregar / Adjuntar archivo»** + badge «Requiere entrega» en pasos evaluables pendientes; filtro de búsqueda conectado.
+  - `frontend/src/components/ClassworkTab.tsx` y `TasksManagement.tsx`: clarificada la etiqueta del checkbox de paso evaluable/entregable.
+  - Validación: backend `npx tsc --noEmit` (exit 0), `npx prisma validate` (exit 0), frontend `npm run build` (`tsc -b && vite build`, exit 0), pruebas de `resolveForgotPasswordCandidate` y deep-link `taskId` superadas.
+- **Próximo paso:** Desplegar `DEV` en producción y confirmar con el cliente los 5 puntos (incluyendo cuota de Resend recuperada).
+
+- **Sesión anterior (2026-12-01):** Hotfix crítico anti-bucle infinito y rate-limiting en notificaciones por email (Resend) + instalación de Athlas adaptado a Antigravity.
 - **Acciones realizadas:**
   - `backend/src/services/email.ts`: añadida cola global serializada (`EMAIL_MIN_INTERVAL_MS=600ms`, <=1,66 req/s bajo el límite de 2 req/s de Resend), distinción de `QUOTA_EXCEEDED` vs `429` puntual (máx. 1 reintento con `Retry-After`), cooldown automático de cuota (`EMAIL_QUOTA_COOLDOWN_MS=1h`), prevención de doble intento contra `smtp.resend.com` y `prefetchBoardPostInlineImage` para descargar imágenes inline una sola vez por anuncio.
   - `backend/src/services/taskNotifications.ts`: reclamación atómica de `notificationSentAt` *antes* de enviar (erradica el bucle infinito cada 60 s ante fallos parciales), envío secuencial sin `Promise.allSettled`, corte inmediato en `QUOTA_EXCEEDED` y guardia anti-spam retroactivo (`TASK_NOTIFICATION_MAX_AGE_HOURS=24h`) para tareas antiguas pendientes.

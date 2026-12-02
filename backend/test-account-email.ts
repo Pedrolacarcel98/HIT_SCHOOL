@@ -11,7 +11,7 @@ import { createAuthRouter } from './src/routes/auth';
 type Where = {
   id?: string;
   role?: Role | { in: Role[] };
-  email?: string;
+  email?: string | { equals: string; mode?: 'insensitive' };
   status?: UserStatus;
   passwordHash?: string;
   NOT?: { id: string };
@@ -28,10 +28,17 @@ async function main() {
     profile: { firstName: 'Test', lastName: role }, parentId: null
   })));
   type User = typeof users[number];
+  const matchesEmail = (userEmail: string, filter?: Where['email']) => {
+    if (!filter) return true;
+    if (typeof filter === 'string') return userEmail === filter;
+    return filter.mode === 'insensitive'
+      ? userEmail.toLowerCase() === filter.equals.toLowerCase()
+      : userEmail === filter.equals;
+  };
   const matches = (user: User, where: Where) =>
     (!where.id || user.id === where.id) &&
     (!where.role || (typeof where.role === 'string' ? user.role === where.role : where.role.in.includes(user.role))) &&
-    (!where.email || user.email === where.email) &&
+    matchesEmail(user.email, where.email) &&
     (!where.status || user.status === where.status) &&
     (!where.passwordHash || user.passwordHash === where.passwordHash) &&
     (!where.NOT || user.id !== where.NOT.id);

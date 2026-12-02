@@ -1142,7 +1142,7 @@ const TasksManagement: React.FC = () => {
                               onChange={(e) => handleUpdateStep(index, { requiresSubmission: e.target.checked })}
                               style={{ width: '14px', height: '14px', accentColor: 'var(--primary)' }}
                             />
-                              <span>{isForm ? '📝 Examen autocorregible con nota' : '📝 Paso evaluable (requiere entrega y nota numérica)'}</span>
+                              <span>{isForm ? '📝 Examen autocorregible con nota' : '📝 Paso evaluable / entregable (permite al alumno subir archivos, redactar y recibir nota)'}</span>
                           </label>
                         );
                       })()}

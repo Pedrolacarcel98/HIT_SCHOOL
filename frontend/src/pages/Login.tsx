@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { User, Lock, ArrowRight, GraduationCap, Briefcase, Users, ArrowLeft, Eye, EyeOff } from 'lucide-react';
 
 interface AccountChoice {
@@ -20,6 +20,26 @@ const Login: React.FC = () => {
   const [forgotLastName, setForgotLastName] = useState('');
   const [accountChoices, setAccountChoices] = useState<AccountChoice[]>([]);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+
+  const resolvePostLoginPath = (userRole: string): string => {
+    const isStaff = userRole === 'TEACHER' || userRole === 'ADMIN';
+    const fallback = isStaff ? '/teacher' : '/student';
+    const rawRedirect = searchParams.get('redirect')?.trim() || '';
+
+    if (!rawRedirect || !rawRedirect.startsWith('/') || rawRedirect.startsWith('//')) {
+      return fallback;
+    }
+
+    if (isStaff && (rawRedirect === '/teacher' || rawRedirect.startsWith('/teacher/'))) {
+      return rawRedirect;
+    }
+    if (!isStaff && (rawRedirect === '/student' || rawRedirect.startsWith('/student/'))) {
+      return rawRedirect;
+    }
+
+    return fallback;
+  };
 
   const authenticate = async (accountId?: string) => {
     setError('');
@@ -68,11 +88,7 @@ const Login: React.FC = () => {
       }
       localStorage.removeItem('selectedStudentId');
 
-      if (data.user.role === 'TEACHER' || data.user.role === 'ADMIN') {
-        navigate('/teacher');
-      } else {
-        navigate('/student');
-      }
+      navigate(resolvePostLoginPath(data.user.role), { replace: true });
     } catch (err) {
       setError('No se pudo conectar con el servidor');
     }

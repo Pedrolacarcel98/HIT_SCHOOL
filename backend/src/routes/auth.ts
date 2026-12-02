@@ -56,6 +56,69 @@ export const getChildrenForParent = async (prisma: PrismaClient, parentId: strin
   return children;
 };
 
+export const normalizePersonName = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLocaleLowerCase('es');
+
+export interface ForgotPasswordCandidate {
+  id: string;
+  email: string;
+  role: string;
+  profile?: { firstName?: string | null; lastName?: string | null } | null;
+}
+
+export const resolveForgotPasswordCandidate = <T extends ForgotPasswordCandidate>(
+  candidates: T[],
+  role: string,
+  firstName?: unknown,
+  lastName?: unknown
+): T | undefined => {
+  if (candidates.length === 0) return undefined;
+  if (role !== 'STUDENT') return candidates[0];
+
+  // Si solo existe una cuenta activa de alumno con ese correo, no hay ambigüedad:
+  // nunca debemos bloquear el envío por una tilde o un segundo apellido.
+  if (candidates.length === 1) return candidates[0];
+
+  const inputFirst = typeof firstName === 'string' ? normalizePersonName(firstName) : '';
+  const inputLast = typeof lastName === 'string' ? normalizePersonName(lastName) : '';
+  if (!inputFirst && !inputLast) return undefined;
+
+  // 1. Coincidencia exacta (sin tildes ni espacios duplicados) en nombre y apellidos
+  if (inputFirst && inputLast) {
+    const exactMatches = candidates.filter((candidate) => (
+      normalizePersonName(candidate.profile?.firstName || '') === inputFirst &&
+      normalizePersonName(candidate.profile?.lastName || '') === inputLast
+    ));
+    if (exactMatches.length === 1) return exactMatches[0];
+
+    // 2. Coincidencia en nombre + primer apellido (prefijo/token)
+    const partialLastMatches = candidates.filter((candidate) => {
+      const candFirst = normalizePersonName(candidate.profile?.firstName || '');
+      const candLast = normalizePersonName(candidate.profile?.lastName || '');
+      const firstMatches = candFirst === inputFirst || candFirst.startsWith(`${inputFirst} `) || inputFirst.startsWith(`${candFirst} `);
+      const lastMatches = candLast.startsWith(`${inputLast} `) || inputLast.startsWith(`${candLast} `) || candLast === inputLast;
+      return firstMatches && lastMatches;
+    });
+    if (partialLastMatches.length === 1) return partialLastMatches[0];
+  }
+
+  // 3. Coincidencia única por nombre (habitual entre hermanos con mismo correo familiar)
+  if (inputFirst) {
+    const firstNameMatches = candidates.filter((candidate) => {
+      const candFirst = normalizePersonName(candidate.profile?.firstName || '');
+      return candFirst === inputFirst || candFirst.startsWith(`${inputFirst} `) || inputFirst.startsWith(`${candFirst} `);
+    });
+    if (firstNameMatches.length === 1) return firstNameMatches[0];
+  }
+
+  return undefined;
+};
+
 export const createAuthRouter = (prisma: PrismaClient, sendCredentialsEmail = sendPasswordResetEmail) => {
 const router = Router();
 
@@ -70,7 +133,7 @@ router.post('/login', async (req, res) => {
   try {
     const roles = role === 'TEACHER' ? ['TEACHER', 'ADMIN'] : [role];
     const candidates = await prisma.user.findMany({
-      where: { email: normalizedEmail, role: { in: roles } },
+      where: { email: { equals: normalizedEmail, mode: 'insensitive' }, role: { in: roles } },
       include: { profile: true }
     });
 
@@ -142,19 +205,10 @@ router.post('/forgot-password', async (req, res) => {
 
   try {
     const candidates = await prisma.user.findMany({
-      where: { email: normalizedEmail, role, status: 'ACTIVE' },
+      where: { email: { equals: normalizedEmail, mode: 'insensitive' }, role, status: 'ACTIVE' },
       include: { profile: true }
     });
-    const normalizeName = (value: string) => value.trim().toLocaleLowerCase('es');
-    const matchingStudents = role === 'STUDENT' && typeof firstName === 'string' && typeof lastName === 'string'
-      ? candidates.filter((candidate) => (
-        normalizeName(candidate.profile?.firstName || '') === normalizeName(firstName) &&
-        normalizeName(candidate.profile?.lastName || '') === normalizeName(lastName)
-      ))
-      : [];
-    const user = role === 'STUDENT'
-      ? matchingStudents.length === 1 ? matchingStudents[0] : undefined
-      : candidates[0];
+    const user = resolveForgotPasswordCandidate(candidates, role, firstName, lastName);
 
     // Responder igual cuando los datos no identifican una cuenta activa.
     if (!user) {
@@ -164,7 +218,7 @@ router.post('/forgot-password', async (req, res) => {
     const temporaryPassword = `hit${randomInt(100000, 1000000)}`;
     const passwordHash = await bcrypt.hash(temporaryPassword, 10);
 
-    await sendPasswordResetEmail(
+    await sendCredentialsEmail(
       user.email,
       user.profile?.firstName || 'usuario',
       temporaryPassword,
@@ -317,7 +371,12 @@ router.put('/me/profile', authenticateToken, async (req: AuthRequest, res) => {
     });
 
     const delivery = await notifyAccountEmailChange(prisma, user.role, user.email, updatedUser, sendCredentialsEmail);
-    res.json({ success: true, email: updatedUser.email, profile: updatedUser.profile, ...delivery });
+    const refreshedToken = jwt.sign(
+      { id: updatedUser.id, role: updatedUser.role, email: updatedUser.email },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+    res.json({ success: true, token: refreshedToken, email: updatedUser.email, profile: updatedUser.profile, ...delivery });
   } catch (error) {
     console.error('Error al actualizar perfil:', error);
     res.status(500).json({ error: 'Error del servidor al actualizar perfil' });

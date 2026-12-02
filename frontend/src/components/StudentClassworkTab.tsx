@@ -25,6 +25,7 @@ interface AssignedMaterial {
   id: string;
   materialId?: string;
   title: string;
+  taskDescription?: string | null;
   description: string;
   level: string;
   category: string;
@@ -48,6 +49,7 @@ interface AssignedMaterial {
 interface StructuredTask {
   id: string;
   title: string;
+  description?: string | null;
   category?: string;
   assignmentType: 'CLASS' | 'INDIVIDUAL';
   isSequential: boolean;
@@ -194,11 +196,14 @@ const openAttachmentInNewTab = (dataUrl: string) => {
 interface StudentClassworkTabProps {
   courseId: string;
   viewMode?: 'PENDING' | 'COMPLETED';
+  targetTaskId?: string | null;
+  onRequestTabSwitch?: (tab: 'classwork' | 'completed') => void;
 }
 
-const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, viewMode = 'PENDING' }) => {
+const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, viewMode = 'PENDING', targetTaskId = null, onRequestTabSwitch }) => {
   const [structuredTasks, setStructuredTasks] = useState<StructuredTask[]>([]);
   const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>({});
+  const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>(() => Object.fromEntries(SKILL_CATEGORIES.map((category) => [category.id, false])));
@@ -208,6 +213,7 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
   const { selectedStudentId } = useParent();
   const { markTaskAsRead } = useLearningNotifications(selectedStudentId);
   const userRole = localStorage.getItem('userRole');
+  const focusedTargetRef = useRef<string | null>(null);
 
   const toggleTaskExpand = (taskId: string) => {
     const willOpen = !expandedTasks[taskId];
@@ -248,9 +254,55 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
   useEffect(() => {
     setExpandedCategories(Object.fromEntries(SKILL_CATEGORIES.map((category) => [category.id, false])));
     setExpandedTasks({});
+    focusedTargetRef.current = null;
   }, [courseId, selectedStudentId, viewMode]);
 
   const isStepCompleted = (step: StructuredTask['steps'][number]) => Boolean(step.isCompleted || step.submission);
+
+  // Enlace directo desde correo (?taskId=...): despliega categoría + tarea y enfoca automáticamente
+  useEffect(() => {
+    if (loading || !targetTaskId || structuredTasks.length === 0) return;
+    const focusKey = `${viewMode}:${targetTaskId}`;
+    if (focusedTargetRef.current === focusKey) return;
+
+    const matchingTask = structuredTasks.find((task) => task.id === targetTaskId);
+    if (!matchingTask) return;
+
+    const hasPendingSteps = matchingTask.steps.some((step) => !isStepCompleted(step));
+    if (viewMode === 'PENDING' && !hasPendingSteps && matchingTask.steps.length > 0) {
+      focusedTargetRef.current = focusKey;
+      onRequestTabSwitch?.('completed');
+      return;
+    }
+
+    const hasCompletedSteps = matchingTask.steps.some((step) => isStepCompleted(step));
+    if (viewMode === 'COMPLETED' && !hasCompletedSteps && hasPendingSteps) {
+      focusedTargetRef.current = focusKey;
+      onRequestTabSwitch?.('classwork');
+      return;
+    }
+
+    focusedTargetRef.current = focusKey;
+    const categoryKey = matchingTask.category || 'GRAMMAR_VOCABULARY';
+    setExpandedCategories((prev) => ({ ...prev, [categoryKey]: true }));
+    setExpandedTasks((prev) => ({ ...prev, [matchingTask.id]: true }));
+    setHighlightedTaskId(matchingTask.id);
+    if (viewMode === 'PENDING') {
+      markTaskAsRead(matchingTask.id);
+    }
+
+    const scrollTimer = window.setTimeout(() => {
+      document.getElementById(`student-task-${matchingTask.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    const clearHighlightTimer = window.setTimeout(() => {
+      setHighlightedTaskId((current) => (current === matchingTask.id ? null : current));
+    }, 4500);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearHighlightTimer);
+    };
+  }, [loading, targetTaskId, structuredTasks, viewMode, onRequestTabSwitch, markTaskAsRead]);
 
   const getTaskCompletionTimestamp = (task: StructuredTask) => {
     const completionDates = task.steps
@@ -266,7 +318,19 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
   };
 
   const filteredTasksByMode = useMemo(() => {
+    const query = searchTerm.trim().toLocaleLowerCase('es');
     return structuredTasks.reduce<StructuredTask[]>((tasks, task) => {
+      if (query) {
+        const matchesTask =
+          task.title.toLocaleLowerCase('es').includes(query) ||
+          (task.description || '').toLocaleLowerCase('es').includes(query) ||
+          task.steps.some((step) =>
+            step.title.toLocaleLowerCase('es').includes(query) ||
+            (step.material?.title || '').toLocaleLowerCase('es').includes(query)
+          );
+        if (!matchesTask) return tasks;
+      }
+
       const steps = task.steps
         .filter((step) => viewMode === 'COMPLETED' ? isStepCompleted(step) : !isStepCompleted(step))
         .map((step) => viewMode === 'COMPLETED' ? { ...step, isCompleted: true } : step);
@@ -274,7 +338,7 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
       if (steps.length > 0) tasks.push({ ...task, steps });
       return tasks;
     }, []);
-  }, [structuredTasks, viewMode]);
+  }, [structuredTasks, viewMode, searchTerm]);
 
   const groupedMaterials = useMemo(() => SKILL_CATEGORIES.map((category) => ({
     ...category,
@@ -296,6 +360,7 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
     setViewingMaterial({
       id: step.id,
       title: step.title,
+      taskDescription: task.description || '',
       description: step.material?.description || '',
       level: step.material?.level || 'GENERAL',
       category: step.material?.category || 'GRAMMAR_VOCABULARY',
@@ -322,6 +387,90 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
     } else {
        setDeliveryType('TEXT');
     }
+  };
+
+  const renderStepActionButton = (step: StructuredTask['steps'][number], task: StructuredTask, isBlocked: boolean) => {
+    const isExam = step.material?.type === 'FORM' || Boolean(parseSavedExam(step.submission?.content));
+    const isCompleted = Boolean(step.isCompleted || step.submission);
+
+    if (userRole === 'PARENT') {
+      if (isCompleted) {
+        return (
+          <button
+            type="button"
+            onClick={() => openActionModal(step, task)}
+            className="btn-secondary"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.38rem 0.7rem', fontSize: '0.78rem', fontWeight: 600, flexShrink: 0 }}
+          >
+            <Eye size={14} /> {isExam ? 'Ver corrección' : 'Ver entrega'}
+          </button>
+        );
+      }
+      if (step.isEvaluable) {
+        return (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.25rem 0.6rem', borderRadius: '10px', background: '#fef7e8', color: '#8d5b12', border: '1px solid #fae0b0', fontSize: '0.74rem', fontWeight: 600, flexShrink: 0 }}>
+            <Clock3 size={12} /> Pendiente de entrega
+          </span>
+        );
+      }
+      return null;
+    }
+
+    if (isCompleted) {
+      if (isExam || step.isEvaluable || step.submission) {
+        return (
+          <button
+            type="button"
+            onClick={() => openActionModal(step, task)}
+            className="btn-secondary"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.38rem 0.7rem', fontSize: '0.78rem', fontWeight: 600, flexShrink: 0 }}
+          >
+            <Eye size={14} /> {isExam ? 'Ver corrección' : 'Ver entrega'}
+          </button>
+        );
+      }
+      return null;
+    }
+
+    if (isExam) {
+      return (
+        <button
+          type="button"
+          disabled={isBlocked}
+          onClick={() => openActionModal(step, task)}
+          className="btn-primary"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.42rem 0.8rem', fontSize: '0.8rem', fontWeight: 700, flexShrink: 0, opacity: isBlocked ? 0.55 : 1, cursor: isBlocked ? 'not-allowed' : 'pointer' }}
+        >
+          <PenTool size={14} /> Realizar examen
+        </button>
+      );
+    }
+
+    if (step.isEvaluable) {
+      return (
+        <button
+          type="button"
+          disabled={isBlocked}
+          onClick={() => openActionModal(step, task)}
+          className="btn-primary"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.38rem', padding: '0.42rem 0.85rem', fontSize: '0.8rem', fontWeight: 700, flexShrink: 0, opacity: isBlocked ? 0.55 : 1, cursor: isBlocked ? 'not-allowed' : 'pointer' }}
+        >
+          <UploadCloud size={15} /> Entregar / Adjuntar archivo
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        disabled={isBlocked}
+        onClick={() => handleTick(step, task)}
+        className="btn-secondary"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.38rem 0.75rem', fontSize: '0.78rem', fontWeight: 600, flexShrink: 0, opacity: isBlocked ? 0.55 : 1, cursor: isBlocked ? 'not-allowed' : 'pointer' }}
+      >
+        <Check size={14} /> {step.material ? 'Ver y completar' : 'Marcar hecho'}
+      </button>
+    );
   };
 
   const submitDirectly = async (stepId: string) => {
@@ -566,8 +715,20 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                   && completedAt
                   && completedAt > new Date(task.dueDate).getTime()
                 );
+                const isHighlighted = highlightedTaskId === task.id;
                 return (
-                <article key={task.id} className="glass-panel" style={{ marginTop: '1rem', padding: '1rem 1.15rem', border: '1px solid var(--primary-border)' }}>
+                <article
+                  key={task.id}
+                  id={`student-task-${task.id}`}
+                  className="glass-panel"
+                  style={{
+                    marginTop: '1rem',
+                    padding: '1rem 1.15rem',
+                    border: isHighlighted ? '2px solid var(--primary)' : '1px solid var(--primary-border)',
+                    boxShadow: isHighlighted ? '0 0 0 4px rgba(78, 155, 117, 0.18)' : undefined,
+                    transition: 'box-shadow 0.3s ease, border-color 0.3s ease'
+                  }}
+                >
                   <header
                     onClick={() => toggleTaskExpand(task.id)}
                     style={{
@@ -618,6 +779,25 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                       </button>
                     </div>
                   </header>
+                  {task.description && (
+                    <div
+                      style={{
+                        marginTop: '0.65rem',
+                        marginBottom: isTaskExpanded ? '0.75rem' : 0,
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '8px',
+                        background: 'var(--surface-alt)',
+                        border: '1px solid var(--border)'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: 'var(--primary-text)', marginBottom: '0.25rem', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                        <FileText size={13} /> Instrucciones
+                      </div>
+                      <p style={{ margin: 0, color: 'var(--text-main)', fontSize: '0.88rem', lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                        {task.description}
+                      </p>
+                    </div>
+                  )}
                   {isTaskExpanded && (
                     <>
                       <div style={{ width: '100%', height: '8px', borderRadius: '999px', overflow: 'hidden', background: 'var(--surface-alt)', border: '1px solid var(--border)', marginBottom: '0.75rem' }}>
@@ -636,6 +816,7 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                             style={{
                               display: 'flex',
                               alignItems: 'center',
+                              flexWrap: 'wrap',
                               gap: '0.85rem',
                               padding: '0.75rem',
                               border: isBlocked ? '1px dashed var(--border)' : '1px solid var(--border)',
@@ -647,18 +828,18 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                             <input
                               type="checkbox"
                               checked={Boolean(step.isCompleted)}
-                              disabled={isBlocked || Boolean(step.isCompleted)}
+                              disabled={isBlocked || Boolean(step.isCompleted) || userRole === 'PARENT'}
                               onChange={(event) => {
                                 if (event.target.checked) handleTick(step, task);
                               }}
                               style={{
                                 width: '20px',
                                 height: '20px',
-                                cursor: (isBlocked || step.isCompleted) ? 'default' : 'pointer',
+                                cursor: (isBlocked || step.isCompleted || userRole === 'PARENT') ? 'default' : 'pointer',
                                 accentColor: 'var(--primary)'
                               }}
                             />
-                            <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ flex: 1, minWidth: '200px' }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                                 <strong
                                   style={{
@@ -669,6 +850,11 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                                 >
                                   {step.order}. {step.title}
                                 </strong>
+                                {step.isEvaluable && !step.isCompleted && step.material?.type !== 'FORM' && (
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.72rem', fontWeight: 700, padding: '0.15rem 0.5rem', borderRadius: '8px', background: '#fef7e8', color: '#8d5b12', border: '1px solid #fae0b0' }}>
+                                    <Paperclip size={11} /> Requiere entrega
+                                  </span>
+                                )}
                                 {isBlocked && (
                                   <span
                                     style={{
@@ -788,6 +974,9 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                                 return null;
                               })()}
                             </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+                              {renderStepActionButton(step, task, isBlocked)}
+                            </div>
                           </div>
                         );
                       });
@@ -824,8 +1013,19 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                 && completedAt
                 && completedAt > new Date(task.dueDate).getTime()
               );
+              const isHighlighted = highlightedTaskId === task.id;
               return (
-              <article key={task.id} className="glass-panel" style={{ padding: '1rem 1.15rem', border: '1px solid var(--primary-border)' }}>
+              <article
+                key={task.id}
+                id={`student-task-${task.id}`}
+                className="glass-panel"
+                style={{
+                  padding: '1rem 1.15rem',
+                  border: isHighlighted ? '2px solid var(--primary)' : '1px solid var(--primary-border)',
+                  boxShadow: isHighlighted ? '0 0 0 4px rgba(78, 155, 117, 0.18)' : undefined,
+                  transition: 'box-shadow 0.3s ease, border-color 0.3s ease'
+                }}
+              >
                 <header
                   onClick={() => toggleTaskExpand(task.id)}
                   style={{
@@ -876,6 +1076,25 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                     </button>
                   </div>
                 </header>
+                {task.description && (
+                  <div
+                    style={{
+                      marginTop: '0.65rem',
+                      marginBottom: isTaskExpanded ? '0.75rem' : 0,
+                      padding: '0.75rem 0.9rem',
+                      borderRadius: '8px',
+                      background: 'var(--surface-alt)',
+                      border: '1px solid var(--border)'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: 'var(--primary-text)', marginBottom: '0.25rem', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                      <FileText size={13} /> Instrucciones
+                    </div>
+                    <p style={{ margin: 0, color: 'var(--text-main)', fontSize: '0.88rem', lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                      {task.description}
+                    </p>
+                  </div>
+                )}
                 {isTaskExpanded && (
                   <>
                     <div style={{ width: '100%', height: '8px', borderRadius: '999px', overflow: 'hidden', background: 'var(--surface-alt)', border: '1px solid var(--border)', marginBottom: '0.75rem' }}>
@@ -894,6 +1113,7 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                           style={{
                             display: 'flex',
                             alignItems: 'center',
+                            flexWrap: 'wrap',
                             gap: '0.85rem',
                             padding: '0.75rem',
                             border: isBlocked ? '1px dashed var(--border)' : '1px solid var(--border)',
@@ -905,18 +1125,18 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                           <input 
                             type="checkbox" 
                             checked={Boolean(step.isCompleted)} 
-                            disabled={isBlocked || Boolean(step.isCompleted)}
+                            disabled={isBlocked || Boolean(step.isCompleted) || userRole === 'PARENT'}
                             onChange={(e) => {
                               if (e.target.checked) handleTick(step, task);
                             }}
                             style={{
                               width: '20px',
                               height: '20px',
-                              cursor: (isBlocked || step.isCompleted) ? 'default' : 'pointer',
+                              cursor: (isBlocked || step.isCompleted || userRole === 'PARENT') ? 'default' : 'pointer',
                               accentColor: 'var(--primary)'
                             }}
                           />
-                          <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ flex: 1, minWidth: '200px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                               <strong
                                 style={{
@@ -927,6 +1147,11 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                               >
                                 {step.order}. {step.title}
                               </strong>
+                              {step.isEvaluable && !step.isCompleted && step.material?.type !== 'FORM' && (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.72rem', fontWeight: 700, padding: '0.15rem 0.5rem', borderRadius: '8px', background: '#fef7e8', color: '#8d5b12', border: '1px solid #fae0b0' }}>
+                                  <Paperclip size={11} /> Requiere entrega
+                                </span>
+                              )}
                               {isBlocked && (
                                 <span
                                   style={{
@@ -1045,6 +1270,9 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
                               return null;
                             })()}
                           </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+                            {renderStepActionButton(step, task, isBlocked)}
+                          </div>
                         </div>
                       );
                     });
@@ -1111,14 +1339,28 @@ const StudentClassworkTab: React.FC<StudentClassworkTabProps> = ({ courseId, vie
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
                   {/* Bloque 1: Instrucciones y Material Adjunto */}
-                  {viewingMaterial.description && (
-                    <div style={{ padding: '1.15rem 1.25rem', background: 'var(--surface-alt)', borderRadius: '10px', border: '1px solid var(--border)' }}>
-                      <h3 style={{ margin: '0 0 0.4rem 0', fontSize: '0.98rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                        <FileText size={17} style={{ color: 'var(--primary)' }} /> Instrucciones de la tarea
-                      </h3>
-                      <p style={{ margin: 0, fontSize: '0.92rem', color: 'var(--text-main)', lineHeight: '1.5', whiteSpace: 'pre-wrap' }}>
-                        {viewingMaterial.description}
-                      </p>
+                  {(viewingMaterial.taskDescription || viewingMaterial.description) && (
+                    <div style={{ padding: '1.15rem 1.25rem', background: 'var(--surface-alt)', borderRadius: '10px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                      {viewingMaterial.taskDescription && (
+                        <div>
+                          <h3 style={{ margin: '0 0 0.4rem 0', fontSize: '0.98rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <FileText size={17} style={{ color: 'var(--primary)' }} /> Instrucciones de la tarea
+                          </h3>
+                          <p style={{ margin: 0, fontSize: '0.92rem', color: 'var(--text-main)', lineHeight: '1.5', whiteSpace: 'pre-wrap' }}>
+                            {viewingMaterial.taskDescription}
+                          </p>
+                        </div>
+                      )}
+                      {viewingMaterial.description && viewingMaterial.description.trim() !== (viewingMaterial.taskDescription || '').trim() && (
+                        <div style={viewingMaterial.taskDescription ? { borderTop: '1px dashed var(--border)', paddingTop: '0.7rem' } : undefined}>
+                          <h4 style={{ margin: '0 0 0.35rem 0', fontSize: '0.88rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                            <FileText size={15} style={{ color: 'var(--primary)' }} /> {viewingMaterial.taskDescription ? 'Notas del material' : 'Instrucciones de la tarea'}
+                          </h4>
+                          <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text-main)', lineHeight: '1.5', whiteSpace: 'pre-wrap' }}>
+                            {viewingMaterial.description}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
 

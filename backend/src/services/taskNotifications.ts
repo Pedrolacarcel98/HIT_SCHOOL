@@ -92,9 +92,10 @@ export const processTask = async (
 
   const courseTitle = task.course?.title || 'tu espacio de tareas';
   const teacherName = `${task.teacher?.profile?.firstName || ''} ${task.teacher?.profile?.lastName || ''}`.trim() || task.teacher?.email || 'tu profesor';
+  const taskIdParam = encodeURIComponent(String(task.id));
   const taskUrl = task.courseId
-    ? `${frontendUrl}/student/course/${task.courseId}?tab=classwork`
-    : `${frontendUrl}/student/courses`;
+    ? `${frontendUrl}/student/course/${task.courseId}?tab=classwork&taskId=${taskIdParam}`
+    : `${frontendUrl}/student/courses?taskId=${taskIdParam}`;
 
   let sent = 0;
   let failed = 0;

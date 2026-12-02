@@ -22,11 +22,15 @@ const StudentLayout: React.FC = () => {
     const role = localStorage.getItem('userRole');
 
     if (!token || (role !== 'STUDENT' && role !== 'PARENT')) {
-      navigate('/');
+      const requestedPath = `${location.pathname}${location.search}`;
+      const redirectParam = requestedPath && requestedPath !== '/' && requestedPath !== '/student'
+        ? `?redirect=${encodeURIComponent(requestedPath)}`
+        : '';
+      navigate(`/${redirectParam}`, { replace: true });
     } else if (role === 'PARENT') {
       refreshParentData();
     }
-  }, [navigate, refreshParentData]);
+  }, [navigate, refreshParentData, location.pathname, location.search]);
 
   useEffect(() => {
     setIsMobileMenuOpen(false);

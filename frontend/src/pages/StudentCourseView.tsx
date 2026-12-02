@@ -28,11 +28,12 @@ const StudentCourseView: React.FC = () => {
 
   const validTabs: CourseTab[] = useMemo(() => courseTabs.map(tab => tab.id), [courseTabs]);
   const paramTab = searchParams.get('tab') as CourseTab | null;
+  const targetTaskId = searchParams.get('taskId');
   const savedTab = id ? sessionStorage.getItem(`hit_student_course_tab_${id}`) as CourseTab | null : null;
   const initialTab: CourseTab = 
     (paramTab && validTabs.includes(paramTab))
       ? paramTab
-      : (savedTab && validTabs.includes(savedTab) ? savedTab : 'stream');
+      : (targetTaskId ? 'classwork' : (savedTab && validTabs.includes(savedTab) ? savedTab : 'stream'));
 
   const [activeTab, setActiveTabState] = useState<CourseTab>(initialTab);
   const [course, setCourse] = useState<any>(null);
@@ -48,6 +49,9 @@ const StudentCourseView: React.FC = () => {
         next.delete('tab');
       } else {
         next.set('tab', tab);
+      }
+      if (tab !== 'classwork' && tab !== 'completed') {
+        next.delete('taskId');
       }
       return next;
     }, { replace: true });
@@ -131,8 +135,8 @@ const StudentCourseView: React.FC = () => {
       {/* Contenido Principal */}
       <main>
         {activeTab === 'stream' && <StudentStreamTab courseId={id!} />}
-        {activeTab === 'classwork' && <StudentClassworkTab courseId={id!} viewMode="PENDING" />}
-        {activeTab === 'completed' && <StudentClassworkTab courseId={id!} viewMode="COMPLETED" />}
+        {activeTab === 'classwork' && <StudentClassworkTab courseId={id!} viewMode="PENDING" targetTaskId={targetTaskId} onRequestTabSwitch={setActiveTab} />}
+        {activeTab === 'completed' && <StudentClassworkTab courseId={id!} viewMode="COMPLETED" targetTaskId={targetTaskId} onRequestTabSwitch={setActiveTab} />}
         {activeTab === 'grades' && <StudentGradesTab courseId={id!} />}
         {activeTab === 'people' && canViewPeople && <StudentPeopleTab courseId={id!} />}
       </main>

@@ -17,7 +17,11 @@ const TeacherLayout: React.FC = () => {
     const role = localStorage.getItem('userRole');
 
     if (!token) {
-      navigate('/');
+      const requestedPath = `${location.pathname}${location.search}`;
+      const redirectParam = requestedPath && requestedPath !== '/' && requestedPath !== '/teacher'
+        ? `?redirect=${encodeURIComponent(requestedPath)}`
+        : '';
+      navigate(`/${redirectParam}`, { replace: true });
       return;
     }
 
@@ -26,7 +30,7 @@ const TeacherLayout: React.FC = () => {
       return;
     }
 
-  }, [navigate, location.pathname]);
+  }, [navigate, location.pathname, location.search]);
 
   // Cerrar menú móvil al cambiar de ruta
   useEffect(() => {
