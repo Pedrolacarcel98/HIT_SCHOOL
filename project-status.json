@@ -1,7 +1,7 @@
 {
   "project_name": "HitSchool",
-  "phase": "inventory",
-  "last_updated": "2026-12-01",
+  "phase": "documentation",
+  "last_updated": "2026-12-02",
   "config": {
     "code_repo": {
       "type": "monorepo",
@@ -56,16 +56,16 @@
     },
     "code_modules": {
       "total": 9,
-      "extracted": 0,
-      "pending": 9
+      "extracted": 3,
+      "pending": 6
     }
   },
   "documentation_progress": {
     "structure": "atomic",
-    "atoms_total": 0,
+    "atoms_total": 14,
     "srs": {
-      "status": "pending",
-      "atoms": 0,
+      "status": "in_progress",
+      "atoms": 4,
       "path": "docs/system/srs/{area}/"
     },
     "sad": {
@@ -76,23 +76,23 @@
       ]
     },
     "ssrs": {
-      "status": "pending",
-      "atoms": 0,
+      "status": "in_progress",
+      "atoms": 4,
       "path": "docs/subsystem/ssrs/{ss}/"
     },
     "ssd_swdd": {
-      "status": "pending",
-      "atoms": 0,
-      "folders": 0
+      "status": "in_progress",
+      "atoms": 6,
+      "folders": 6
     },
     "rtm": {
-      "status": "pending",
+      "status": "ok",
       "file": "docs/traceability/rtm.md"
     }
   },
   "pending_followups": [
-    "Ejecutar inventario de código (code-inventory-agent) sobre backend/src y frontend/src para poblar docs/inputs/extracted/code/",
-    "Capturar requisitos iniciales en docs/system/srs/ a partir de REQUIREMENTS.md y código real usando la skill capture",
+    "Completar inventario de código (code-inventory-agent) sobre el resto de subsistemas de backend/src y frontend/src",
+    "Capturar el resto de requisitos históricos en docs/system/srs/ a partir de REQUIREMENTS.md usando la skill capture",
     "Decidir con el cliente la estrategia futura de notificaciones (Web Push PWA / In-App / proveedor email o digest diario) y registrarla en ADR-001 cuando dé luz verde"
   ]
 }
