@@ -1,0 +1,42 @@
+# (Nota: en HitSchool el código vive en backend/src y frontend/src, por lo que no se ignora src/)
+
+# PDFs generados — el .typ se versiona, el PDF no
+docs/generated/**/build/**/*.pdf
+
+# Artefacto intermedio del enlazado (mapeo átomo->parent)
+.link-maps.json
+
+# Payloads de export a Jira (dry-run de /assess-jira) — efímeros
+docs/assessments/**/build/jira/**
+
+# Credenciales Jira — NUNCA versionar (usa .jira.env.example como plantilla)
+.jira.env
+
+# Artefactos de /assess-plan: bloque TSV para pegar (generado) y backups del Excel
+plan/*-actividades-paste.tsv
+plan/*.bak-*
+
+__pycache__/
+
+# --- BEGIN sistema de IA (gestionado por .ai/scripts/attach.py) ---
+# No edites dentro de este bloque: attach.py lo reemplaza entero.
+# La fuente de verdad es el submodulo; estas copias se regeneran con sync.py.
+/.claude/agents/
+/.claude/commands/
+/.claude/.ai-sync.json
+/scripts/
+# Target Antigravity / Gemini y Codex (generado desde las mismas fuentes por sync.py)
+/AGENTS.md
+/.codex/agents/
+/.codex/method/
+/.agents/skills/
+/.agents/method/
+/.agents/agents/*.md
+!/.agents/agents/DEVELOPER.md
+# Override personal de modelos (cada persona elige los suyos)
+/.ai-models.local.toml
+# Convenciones de nivel servidas por el metodo. El README.md de cada nivel SI se
+# versiona: es del proyecto y lleva su taxonomia.
+docs/**/_convenciones.md
+Docs/**/_convenciones.md
+# --- END sistema de IA ---

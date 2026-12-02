@@ -1,0 +1,72 @@
+{
+  "project_name": "{{PROJECT_NAME}}",
+  "phase": "inventory",
+  "last_updated": "{{TODAY}}",
+  "config": {
+    "code_repo": {
+      "type": "none",
+      "location": "src/"
+    },
+    "task_generator_mode": "local",
+    "jira": {
+      "project_key": "",
+      "base_url": "",
+      "issue_type": "Task",
+      "epic_prefix": "",
+      "cloud": true,
+      "api_version": 3,
+      "story_points_field": "Story Points",
+      "story_points_hours_per_day": 8,
+      "components": [],
+      "link_type": "Blocks",
+      "epic_link_field": "parent",
+      "epic_default": "",
+      "epic_overrides": {}
+    },
+    "plan": {
+      "hyperlink_func": "HIPERVINCULO",
+      "formula_sep": ";"
+    }
+  },
+  "inputs": {
+    "documents": [],
+    "code": []
+  },
+  "extraction_progress": {
+    "pdf_sections": {
+      "total": 0,
+      "extracted": 0,
+      "skipped": 0,
+      "skipped_ids": []
+    },
+    "code_modules": {
+      "total": 0,
+      "extracted": 0,
+      "pending": 0
+    }
+  },
+  "documentation_progress": {
+    "structure": "atomic",
+    "atoms_total": 0,
+    "srs": {
+      "status": "pending",
+      "atoms": 0,
+      "path": "docs/system/srs/{area}/"
+    },
+    "ssrs": {
+      "status": "pending",
+      "atoms": 0,
+      "path": "docs/subsystem/ssrs/{ss}/"
+    },
+    "ssd_swdd": {
+      "status": "pending",
+      "atoms": 0,
+      "folders": 0
+    },
+    "rtm": {
+      "status": "pending",
+      "file": "docs/traceability/rtm.md"
+    }
+  },
+  "pending_followups": []
+}

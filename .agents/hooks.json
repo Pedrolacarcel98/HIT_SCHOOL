@@ -1,0 +1,11 @@
+{
+  "athlas-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python ../althlas/scripts/sync.py --gemini-hook",
+        "timeout": 30
+      }
+    ]
+  }
+}

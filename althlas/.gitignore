@@ -1,0 +1,18 @@
+# Caches de Python
+__pycache__/
+*.py[cod]
+
+# Entornos virtuales
+.venv/
+venv/
+
+# Credenciales — nunca en este repo (template/.jira.env.example es la plantilla)
+.jira.env
+
+# Artefactos de sistema operativo / editor
+.DS_Store
+Thumbs.db
+*.swp
+
+# Ajustes locales del harness (por máquina, no del sistema)
+.claude/settings.local.json

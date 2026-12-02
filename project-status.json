@@ -1,0 +1,98 @@
+{
+  "project_name": "HitSchool",
+  "phase": "inventory",
+  "last_updated": "2026-12-01",
+  "config": {
+    "code_repo": {
+      "type": "monorepo",
+      "location": "."
+    },
+    "task_generator_mode": "local",
+    "jira": {
+      "project_key": "",
+      "base_url": "",
+      "issue_type": "Task",
+      "epic_prefix": "",
+      "cloud": true,
+      "api_version": 3,
+      "story_points_field": "Story Points",
+      "story_points_hours_per_day": 8,
+      "components": [],
+      "link_type": "Blocks",
+      "epic_link_field": "parent",
+      "epic_default": "",
+      "epic_overrides": {}
+    },
+    "plan": {
+      "hyperlink_func": "HIPERVINCULO",
+      "formula_sep": ";"
+    }
+  },
+  "inputs": {
+    "documents": [
+      "REQUIREMENTS.md",
+      "DOCUMENTACION_FLUJOS_ESQUEMAS.md",
+      "GEMINI.md",
+      "STATUS.md",
+      "REFACTORIZACIONES.md",
+      "DEPLOYMENT_GCP_DEBIAN.md",
+      "Docs/Dossier_Funcionalidades_HIT_SCHOOL.pdf",
+      "Docs/GUIA_TECNICA_CAMBIOS_2026-11-13.pdf"
+    ],
+    "code": [
+      "backend/prisma/schema.prisma",
+      "backend/src/",
+      "frontend/src/",
+      "nginx/default.conf",
+      "docker-compose.yml"
+    ]
+  },
+  "extraction_progress": {
+    "pdf_sections": {
+      "total": 0,
+      "extracted": 0,
+      "skipped": 0,
+      "skipped_ids": []
+    },
+    "code_modules": {
+      "total": 9,
+      "extracted": 0,
+      "pending": 9
+    }
+  },
+  "documentation_progress": {
+    "structure": "atomic",
+    "atoms_total": 0,
+    "srs": {
+      "status": "pending",
+      "atoms": 0,
+      "path": "docs/system/srs/{area}/"
+    },
+    "sad": {
+      "status": "in_progress",
+      "files": [
+        "docs/system/sad/vision-general.md",
+        "docs/system/sad/despliegue.md"
+      ]
+    },
+    "ssrs": {
+      "status": "pending",
+      "atoms": 0,
+      "path": "docs/subsystem/ssrs/{ss}/"
+    },
+    "ssd_swdd": {
+      "status": "pending",
+      "atoms": 0,
+      "folders": 0
+    },
+    "rtm": {
+      "status": "pending",
+      "file": "docs/traceability/rtm.md"
+    }
+  },
+  "pending_followups": [
+    "Ejecutar inventario de código (code-inventory-agent) sobre backend/src y frontend/src para poblar docs/inputs/extracted/code/",
+    "Capturar requisitos iniciales en docs/system/srs/ a partir de REQUIREMENTS.md y código real usando la skill capture",
+    "Decidir con el cliente la estrategia futura de notificaciones (Web Push PWA / In-App / proveedor email o digest diario) y registrarla en ADR-001 cuando dé luz verde"
+  ]
+}
