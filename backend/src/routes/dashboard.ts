@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { PrismaClient, StructuredTaskAssignmentType } from '@prisma/client';
 import { authenticateToken, requireTeacher } from '../middleware/auth';
 import { getEffectiveExamGrades } from '../services/examGrades';
+import { ensureStudentPaymentScheduleById, isPaymentOverdue } from '../services/payments';
 
 interface AuthRequest extends Request {
   user?: any;
@@ -69,20 +70,25 @@ router.get('/teacher', authenticateToken, requireTeacher, async (req: AuthReques
     });
 
     // Overdue payments is exclusive to ADMIN; teachers receive 0
-    const tenDaysAgo = new Date();
-    tenDaysAgo.setDate(tenDaysAgo.getDate() - 10);
-
-    const overduePayments = isTeacher ? 0 : await prisma.paymentStatus.count({
-      where: {
-        isPaid: false,
-        isExempt: false,
-        status: { not: 'EXEMPT' },
-        student: { status: 'ACTIVE' },
-        dueDate: {
-          lt: tenDaysAgo
-        }
-      }
-    });
+    let overduePayments = 0;
+    if (!isTeacher) {
+      const referenceDate = new Date();
+      const students = await prisma.user.findMany({
+        where: { role: 'STUDENT', status: 'ACTIVE' },
+        select: { id: true }
+      });
+      await Promise.all(students.map(student => ensureStudentPaymentScheduleById(prisma, student.id, referenceDate)));
+      const payments = await prisma.paymentStatus.findMany({
+        where: {
+          isPaid: false,
+          isExempt: false,
+          status: { not: 'EXEMPT' },
+          student: { role: 'STUDENT', status: 'ACTIVE' }
+        },
+        select: { isPaid: true, isExempt: true, status: true, month: true, year: true }
+      });
+      overduePayments = payments.filter(payment => isPaymentOverdue(payment, referenceDate)).length;
+    }
 
     const activeMaterials = await prisma.material.count();
 

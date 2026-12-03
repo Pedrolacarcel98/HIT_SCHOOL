@@ -6,12 +6,12 @@ Generado por `scripts/gen_rtm.py` desde el frontmatter de los átomos. No editar
 
 | Nivel | Átomos |
 |---|---|
-| SRS | 4 |
-| SSRS | 4 |
-| SSD | 3 |
-| SWDD | 3 |
+| SRS | 5 |
+| SSRS | 5 |
+| SSD | 6 |
+| SWDD | 6 |
 
-**Total átomos:** 14
+**Total átomos:** 22
 
 ## Cadena SRS → SSRS
 

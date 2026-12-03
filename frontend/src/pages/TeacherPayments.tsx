@@ -396,27 +396,7 @@ const TeacherPayments: React.FC = () => {
         return;
       }
 
-      setStudents((prev) =>
-        prev.map((student) => {
-          if (student.id !== studentId) return student;
-
-          return {
-            ...student,
-            payments: student.payments.map((item) => {
-              if (item.id === payment.id || (item.month === payment.month && item.year === payment.year && item.concept === payment.concept)) {
-                return {
-                  ...item,
-                  isPaid: !payment.isPaid,
-                  status: !payment.isPaid ? 'PAID' : 'PENDING',
-                  visualStatus: !payment.isPaid ? 'PAID' : 'PENDING',
-                  paidAt: !payment.isPaid ? new Date().toISOString() : null
-                };
-              }
-              return item;
-            })
-          };
-        })
-      );
+      await fetchPayments();
     } catch (updateError) {
       console.error(updateError);
       setError('No se pudo actualizar el pago.');

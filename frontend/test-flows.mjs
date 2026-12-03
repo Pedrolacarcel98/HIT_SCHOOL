@@ -160,6 +160,57 @@ async function checkStudentCounts() {
   } finally { await context.close(); }
 }
 
+async function checkPaymentStatuses() {
+  const now = new Date();
+  const enrollment = { id: 'enrollment', startDate: '2020-01-01', endDate: null, monthlyFee: 35 };
+  const payment = {
+    id: 'payment', month: now.getMonth() + 1, year: now.getFullYear(), amount: 35,
+    concept: 'Cuota mensual', isPaid: false, isExempt: false, status: 'PENDING',
+    visualStatus: 'OVERDUE', isOverdue: true, isApplicable: true, dueDate: now.toISOString()
+  };
+  const student = {
+    id: 'student', firstName: 'Test', lastName: 'Student', email: 'test@example.invalid',
+    status: 'ACTIVE', enrollments: [enrollment], payments: [payment]
+  };
+  const handler = async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/payments/academic-years') return route.fulfill({ json: [] });
+    if (path === '/api/payments/student' && request.method() === 'PUT') {
+      payment.isPaid = request.postDataJSON().isPaid;
+      payment.status = payment.isPaid ? 'PAID' : 'PENDING';
+      payment.visualStatus = payment.isPaid ? 'PAID' : 'OVERDUE';
+      payment.isOverdue = !payment.isPaid;
+      return route.fulfill({ json: { payment } });
+    }
+    if (path === '/api/payments') return route.fulfill({ json: { students: [student] } });
+    if (path === '/api/payments/me') {
+      return route.fulfill({ json: [{ ...payment, student: { ...student, profile: { firstName: 'Test', lastName: 'Student' } } }] });
+    }
+    return route.fulfill({ json: {} });
+  };
+  const admin = await prepare('ADMIN', { width: 1366, height: 900 }, handler);
+  try {
+    await mount(admin.page, '/src/pages/TeacherPayments.tsx', {}, false, true);
+    const metric = admin.page.getByText('RECIBOS VENCIDOS / IMPAGO', { exact: true }).locator('..');
+    await expect(metric.locator('p').nth(1)).toHaveText('1');
+    await admin.page.getByText('Test Student', { exact: true }).click();
+    await admin.page.getByRole('button', { name: 'Poner tick de pagado' }).click();
+    await expect(metric.locator('p').nth(1)).toHaveText('0');
+    await admin.page.getByRole('button', { name: 'Quitar tick de pagado' }).click();
+    await expect(metric.locator('p').nth(1)).toHaveText('1');
+    assert.deepEqual(admin.errors, []);
+  } finally { await admin.context.close(); }
+  const learner = await prepare('STUDENT', { width: 1366, height: 900 }, handler);
+  try {
+    await mount(learner.page, '/src/pages/StudentPayments.tsx', {}, true);
+    await expect(learner.page.getByText('Impago', { exact: true })).toBeVisible();
+    assert.deepEqual(learner.errors, []);
+  } finally { await learner.context.close(); }
+  checks++;
+  console.log('PASS payment statuses: overdue count after payment toggles and student server status');
+}
+
 async function checkNotes(role, modality, viewport) {
   let overrides = {};
   let failSave = false;
@@ -842,6 +893,8 @@ try {
     for (const viewport of [{ width: 1366, height: 900 }, { width: 390, height: 844 }]) {
       for (const role of ['ADMIN', 'TEACHER']) await checkStudentEmail(role, viewport);
     }
+  } else if (process.argv.includes('--payment-status')) {
+    await checkPaymentStatuses();
   } else if (process.argv.includes('--student-counts')) {
     await checkStudentCounts();
   } else if (process.argv.includes('--report-card')) {

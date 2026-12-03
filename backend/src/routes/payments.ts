@@ -111,7 +111,8 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
       }
     }
 
-    await ensureStudentPaymentScheduleById(prisma, targetStudentId);
+    const referenceDate = new Date();
+    await ensureStudentPaymentScheduleById(prisma, targetStudentId, referenceDate);
 
     const student = await prisma.user.findUnique({
       where: { id: targetStudentId },
@@ -148,7 +149,7 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
       const isApplicable = isMonthWithinStudentSchedule(student.academyEnrollments, payment.month, payment.year);
       const dueDate = payment.dueDate ?? null;
       const isPaid = payment.isPaid ?? false;
-      const isOverdue = isPaymentOverdue({ isPaid, isExempt: payment.isExempt, status: payment.status, dueDate });
+      const isOverdue = isPaymentOverdue(payment, referenceDate);
 
       return {
         id: payment.id,
@@ -164,14 +165,7 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
         exists: true,
         status: payment.status,
         isOverdue,
-        visualStatus: getPaymentVisualStatus({
-          isPaid,
-          isExempt: payment.isExempt,
-          status: payment.status,
-          month: payment.month,
-          year: payment.year,
-          dueDate
-        }),
+        visualStatus: getPaymentVisualStatus(payment, referenceDate),
         updatedAt: payment.updatedAt ?? null,
         isApplicable,
         student: {
@@ -215,7 +209,8 @@ router.get('/', authenticateToken, requireTeacher, async (req, res) => {
     });
 
     // Asegurar calendarios actualizados
-    await Promise.all(students.map(student => ensureStudentPaymentScheduleById(prisma, student.id)));
+    const referenceDate = new Date();
+    await Promise.all(students.map(student => ensureStudentPaymentScheduleById(prisma, student.id, referenceDate)));
 
     const refreshedStudents = await prisma.user.findMany({
       where: studentWhere,
@@ -277,15 +272,8 @@ router.get('/', authenticateToken, requireTeacher, async (req, res) => {
           isPaid,
           exists: true,
           status: payment.status,
-          isOverdue: isPaymentOverdue({ isPaid, isExempt: payment.isExempt, status: payment.status, dueDate }),
-          visualStatus: getPaymentVisualStatus({
-            isPaid,
-            isExempt: payment.isExempt,
-            status: payment.status,
-            month: payment.month,
-            year: payment.year,
-            dueDate
-          }),
+          isOverdue: isPaymentOverdue(payment, referenceDate),
+          visualStatus: getPaymentVisualStatus(payment, referenceDate),
           updatedAt: payment.updatedAt ?? null,
           isApplicable
         };
