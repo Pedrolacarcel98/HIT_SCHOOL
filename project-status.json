@@ -1,7 +1,7 @@
 {
   "project_name": "HitSchool",
   "phase": "documentation",
-  "last_updated": "2026-12-02",
+  "last_updated": "2026-12-03",
   "config": {
     "code_repo": {
       "type": "monorepo",
@@ -62,31 +62,32 @@
   },
   "documentation_progress": {
     "structure": "atomic",
-    "atoms_total": 14,
+    "atoms_total": 22,
     "srs": {
       "status": "in_progress",
-      "atoms": 4,
+      "atoms": 5,
       "path": "docs/system/srs/{area}/"
     },
     "sad": {
       "status": "in_progress",
       "files": [
         "docs/system/sad/vision-general.md",
-        "docs/system/sad/despliegue.md"
+        "docs/system/sad/despliegue.md",
+        "docs/system/sad/billing-payments.md"
       ]
     },
     "ssrs": {
       "status": "in_progress",
-      "atoms": 4,
+      "atoms": 5,
       "path": "docs/subsystem/ssrs/{ss}/"
     },
     "ssd_swdd": {
       "status": "in_progress",
-      "atoms": 6,
-      "folders": 6
+      "atoms": 12,
+      "folders": 12
     },
     "rtm": {
-      "status": "ok",
+      "status": "in_progress",
       "file": "docs/traceability/rtm.md"
     }
   },

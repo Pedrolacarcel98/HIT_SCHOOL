@@ -5,12 +5,13 @@ import {
   isPaymentOverdue,
   ensureStudentPaymentScheduleById
 } from './src/services/payments';
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import type { AddressInfo } from 'node:net';
 import { createEnrollmentsRouter } from './src/routes/enrollments';
 import { createPaymentsRouter } from './src/routes/payments';
+import { createDashboardRouter } from './src/routes/dashboard';
 
 let passedTests = 0;
 let failedTests = 0;
@@ -122,6 +123,17 @@ const overdueStatus = getPaymentVisualStatus({
 });
 assert(overdueStatus === 'OVERDUE', 'Pago del pasado no pagado devuelve visualStatus OVERDUE');
 
+const decemberPayment = { isPaid: false, isExempt: false, month: 12, year: 2026, dueDate: new Date('2026-12-15T12:00:00Z') };
+assert(!isPaymentOverdue(decemberPayment, new Date('2026-11-30T22:59:59Z')), 'Diciembre no es impago antes de medianoche en Madrid');
+assert(isPaymentOverdue(decemberPayment, new Date('2026-11-30T23:00:00Z')), 'Diciembre es impago a medianoche en Madrid');
+const aprilPayment = { ...decemberPayment, month: 4, dueDate: new Date('2026-04-20T12:00:00Z') };
+assert(!isPaymentOverdue(aprilPayment, new Date('2026-03-31T21:59:59Z')), 'Abril no es impago antes de medianoche en horario de verano');
+assert(isPaymentOverdue(aprilPayment, new Date('2026-03-31T22:00:00Z')), 'Abril es impago a medianoche en horario de verano');
+assert(!isPaymentOverdue({ ...decemberPayment, year: 2027, month: 1 }, new Date('2026-12-31T22:59:59Z')), 'Enero futuro sigue pendiente');
+assert(isPaymentOverdue({ ...decemberPayment, year: 2027, month: 1 }, new Date('2026-12-31T23:00:00Z')), 'Enero vence al comenzar el año en Madrid');
+assert(!isPaymentOverdue({ ...decemberPayment, isPaid: true }, new Date('2026-12-15T00:00:00Z')), 'Un recibo pagado no es impago');
+assert(!isPaymentOverdue({ ...decemberPayment, status: 'EXEMPT' }, new Date('2026-12-15T00:00:00Z')), 'Un recibo exento no es impago');
+
 async function checkGeneratedSchedules() {
   const scenarios = [
     { name: 'Monthly 65', billingPeriod: 'MONTHLY', modality: 'PRESENCIAL', fee: 65, start: '2025-09-15T12:00:00', end: '2025-11-30T12:00:00', amounts: [32.5, 65, 65] },
@@ -154,8 +166,11 @@ async function checkGeneratedSchedules() {
     const count = records.length;
     records[0].isPaid = true;
     records[0].amount = 17;
+    const savedDueDate = new Date('2001-01-01T00:00:00Z');
+    if (records[1]) records[1].dueDate = savedDueDate;
     await ensureStudentPaymentScheduleById(database as unknown as PrismaClient, 'student');
     assert(records.length === count && records[0].amount === 17, `${scenario.name}: repeat does not duplicate or alter paid fees`);
+    if (records[1]) assert(records[1].dueDate === savedDueDate, `${scenario.name}: stored due date remains unchanged`);
     if (scenario.name === 'Editable future rate') {
       records[1].isCustom = true;
       records[1].amount = 21;
@@ -165,6 +180,95 @@ async function checkGeneratedSchedules() {
       await ensureStudentPaymentScheduleById(database as unknown as PrismaClient, 'student');
       assert(JSON.stringify(records.map(record => record.amount)) === '[17,21,0,70]', 'Rate edit changes ordinary future fees only, preserving paid, custom and exempt amounts');
     }
+  }
+  const generated: { month: number; year: number }[] = [];
+  const database = {
+    academyEnrollment: {
+      findMany: async () => [{
+        id: 'enrollment', studentId: 'student', monthlyFee: 35,
+        startDate: new Date('2026-03-15T12:00:00Z'), endDate: null,
+        academicYear: '2025-2026', billingPeriod: 'MONTHLY', modality: 'PRESENCIAL', hasBook: false
+      }]
+    },
+    deletedPaymentRecord: { findFirst: async () => null },
+    paymentStatus: {
+      findFirst: async ({ where }: { where: { month: number; year: number } }) =>
+        generated.find(record => record.month === where.month && record.year === where.year) || null,
+      create: async ({ data }: { data: { month: number; year: number } }) => { generated.push(data); }
+    }
+  };
+  await ensureStudentPaymentScheduleById(database as unknown as PrismaClient, 'student', new Date('2026-03-31T21:59:59Z'));
+  assert(!generated.some(payment => payment.month === 4), 'April schedule is not generated before April in Madrid');
+  await ensureStudentPaymentScheduleById(database as unknown as PrismaClient, 'student', new Date('2026-03-31T22:00:00Z'));
+  assert(generated.some(payment => payment.month === 4 && payment.year === 2026), 'April schedule is generated at midnight in Madrid');
+
+  const concurrentRecords: Record<string, unknown>[] = [];
+  const concurrentDatabase = {
+    academyEnrollment: {
+      findMany: async () => [{
+        id: 'enrollment', studentId: 'student', monthlyFee: 35,
+        startDate: new Date('2026-03-15T12:00:00Z'), endDate: new Date('2026-03-31T12:00:00Z'),
+        academicYear: '2025-2026', billingPeriod: 'MONTHLY', modality: 'PRESENCIAL', hasBook: false
+      }]
+    },
+    deletedPaymentRecord: { findFirst: async () => null },
+    paymentStatus: {
+      findFirst: async ({ where }: { where: Record<string, unknown> }) =>
+        concurrentRecords.find(record => Object.entries(where).every(([key, value]) => record[key] === value)) || null,
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        concurrentRecords.push(data);
+        throw new Prisma.PrismaClientKnownRequestError('Concurrent insert', { code: 'P2002', clientVersion: 'test' });
+      }
+    }
+  };
+  await ensureStudentPaymentScheduleById(concurrentDatabase as unknown as PrismaClient, 'student');
+  assert(concurrentRecords.length === 1, 'Concurrent schedule creation accepts an already-created matching receipt');
+}
+
+async function checkDashboardPaymentConsistency() {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Madrid', month: 'numeric', year: 'numeric' }).formatToParts(new Date());
+  const month = Number(parts.find(part => part.type === 'month')?.value);
+  const year = Number(parts.find(part => part.type === 'year')?.value);
+  const base = { isPaid: false, isExempt: false, status: 'PENDING', amount: 10, dueDate: new Date(), academicYear: 'test', updatedAt: new Date() };
+  const payments = [
+    { ...base, id: 'current', month, year, concept: 'Extra', isCustom: true },
+    { ...base, id: 'future', month, year: year + 1, concept: 'Material / Libro', isCustom: true },
+    { ...base, id: 'paid', month, year, isPaid: true, status: 'PAID' },
+    { ...base, id: 'exempt', month, year, isExempt: true, status: 'EXEMPT' }
+  ];
+  const student = { id: 'student', role: 'STUDENT', status: 'ACTIVE', email: 'test@example.invalid', profile: { firstName: 'Test', lastName: 'Student' }, academyEnrollments: [], paymentStatuses: payments };
+  const database = {
+    user: {
+      count: async () => 1,
+      findMany: async ({ select }: { select: { paymentStatuses?: unknown } }) => select.paymentStatuses ? [student] : [{ id: student.id }]
+    },
+    academyEnrollment: { findMany: async () => [] },
+    course: { count: async () => 0 },
+    submission: { count: async () => 0, findMany: async () => [] },
+    material: { count: async () => 0 },
+    paymentStatus: { findMany: async () => payments }
+  };
+  const app = express();
+  app.use('/api/payments', createPaymentsRouter(database as unknown as PrismaClient));
+  app.use('/api/dashboard', createDashboardRouter(database as unknown as PrismaClient));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+  const token = jwt.sign({ id: 'admin', role: 'ADMIN' }, process.env.JWT_SECRET || 'secret');
+  const headers = { Authorization: `Bearer ${token}` };
+  try {
+    const dashboard = await fetch(`${baseUrl}/dashboard/teacher`, { headers });
+    const list = await fetch(`${baseUrl}/payments?tab=active`, { headers });
+    assert(dashboard.status === 200 && list.status === 200, 'Dashboard and payment list load successfully');
+    const dashboardData = await dashboard.json();
+    const paymentData = await list.json();
+    const listedOverdue = paymentData.students[0].payments.filter((payment: { visualStatus: string }) => payment.visualStatus === 'OVERDUE').length;
+    assert(dashboardData.overduePayments === 1 && listedOverdue === 1, 'Dashboard and payment list count the same overdue receipts, including extras');
+    const teacherToken = jwt.sign({ id: 'teacher', role: 'TEACHER' }, process.env.JWT_SECRET || 'secret');
+    const teacher = await fetch(`${baseUrl}/dashboard/teacher`, { headers: { Authorization: `Bearer ${teacherToken}` } });
+    assert(teacher.status === 200 && (await teacher.json()).overduePayments === 0, 'Teacher dashboard does not expose overdue payments');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 }
 
@@ -243,7 +347,7 @@ async function checkEnrollmentTransactions() {
   }
 }
 
-checkGeneratedSchedules().then(checkEnrollmentTransactions).then(() => {
+checkGeneratedSchedules().then(checkEnrollmentTransactions).then(checkDashboardPaymentConsistency).then(() => {
 console.log('\n==================================================');
 console.log(`🏁 RESULTADO: ${passedTests} PRUEBAS SUPERADAS, ${failedTests} FALLOS.`);
 console.log('==================================================\n');

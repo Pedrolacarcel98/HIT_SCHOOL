@@ -34,9 +34,24 @@ export const getDueDateForEnrollmentMonth = (
 
 const addMonths = (date: Date, offset: number) => new Date(date.getFullYear(), date.getMonth() + offset, 1, 12, 0, 0, 0);
 
+const madridMonthFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Madrid',
+  year: 'numeric',
+  month: 'numeric'
+});
+
+const getMadridMonth = (referenceDate: Date) => {
+  const parts = madridMonthFormatter.formatToParts(referenceDate);
+  return {
+    year: Number(parts.find(part => part.type === 'year')?.value),
+    month: Number(parts.find(part => part.type === 'month')?.value)
+  };
+};
+
 const isCurrentOrFutureMonth = (month: number, year: number, referenceDate = new Date()) => {
+  const madrid = getMadridMonth(referenceDate);
   const target = normalizeMonthDate(year, month).getTime();
-  const current = normalizeMonthDate(referenceDate.getFullYear(), referenceDate.getMonth() + 1).getTime();
+  const current = normalizeMonthDate(madrid.year, madrid.month).getTime();
   return target >= current;
 };
 
@@ -119,26 +134,22 @@ export const getQuarterMonthsForDate = (date: Date): MonthTarget[] => {
   return [{ month: m, year: y }];
 };
 
-export const isPaymentOverdue = (
-  payment: { isPaid: boolean; isExempt?: boolean; status?: string; dueDate: Date | string | null },
-  referenceDate = new Date()
-) => {
-  if (payment.isPaid || payment.isExempt || payment.status === 'EXEMPT' || !payment.dueDate) {
-    return false;
-  }
-
-  const dDate = new Date(payment.dueDate);
-  if (isNaN(dDate.getTime())) return false;
-
-  const warningDate = new Date(dDate);
-  warningDate.setDate(warningDate.getDate() + 10);
-
-  const refDate = new Date(referenceDate);
-  return refDate.getTime() > warningDate.getTime();
+type PaymentForStatus = {
+  isPaid: boolean;
+  isExempt?: boolean;
+  status?: string;
+  month: number;
+  year: number;
+  dueDate?: Date | string | null;
 };
 
+export const isPaymentOverdue = (
+  payment: PaymentForStatus,
+  referenceDate = new Date()
+) => getPaymentVisualStatus(payment, referenceDate) === 'OVERDUE';
+
 export const getPaymentVisualStatus = (
-  payment: { isPaid: boolean; isExempt?: boolean; status?: string; month: number; year: number; dueDate?: Date | string | null },
+  payment: PaymentForStatus,
   referenceDate = new Date()
 ): 'PAID' | 'PENDING' | 'OVERDUE' | 'EXEMPT' => {
   if (payment.isExempt || payment.status === 'EXEMPT') {
@@ -149,18 +160,42 @@ export const getPaymentVisualStatus = (
     return 'PAID';
   }
 
-  if (payment.dueDate) {
-    return isPaymentOverdue({ isPaid: payment.isPaid, isExempt: payment.isExempt, status: payment.status, dueDate: payment.dueDate }, referenceDate)
-      ? 'OVERDUE'
-      : 'PENDING';
+  if (!Number.isInteger(payment.month) || payment.month < 1 || payment.month > 12 || !Number.isInteger(payment.year)) {
+    throw new Error('El recibo tiene un mes o año inválido.');
   }
 
-  const currentYear = referenceDate.getFullYear();
-  const currentMonth = referenceDate.getMonth() + 1;
+  const { year: currentYear, month: currentMonth } = getMadridMonth(referenceDate);
 
-  return payment.year < currentYear || (payment.year === currentYear && payment.month < currentMonth)
+  return payment.year < currentYear || (payment.year === currentYear && payment.month <= currentMonth)
     ? 'OVERDUE'
     : 'PENDING';
+};
+
+const createScheduledPayment = async (
+  prisma: PrismaClient | Prisma.TransactionClient,
+  data: Prisma.PaymentStatusUncheckedCreateInput & {
+    studentId: string;
+    academicYear: string;
+    month: number;
+    year: number;
+    concept: string;
+  }
+) => {
+  try {
+    await prisma.paymentStatus.create({ data });
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+    const existing = await prisma.paymentStatus.findFirst({
+      where: {
+        studentId: data.studentId,
+        academicYear: data.academicYear,
+        month: data.month,
+        year: data.year,
+        concept: data.concept
+      }
+    });
+    if (!existing) throw error;
+  }
 };
 
 /**
@@ -170,7 +205,11 @@ export const getPaymentVisualStatus = (
  * - Genera el concepto 'Material / Libro' si la matrícula tiene libro configurado
  * - Respeta pagos con isCustom o isExempt para mantener la 'memoria'
  */
-export const ensureStudentPaymentScheduleById = async (prisma: PrismaClient | Prisma.TransactionClient, studentId: string) => {
+export const ensureStudentPaymentScheduleById = async (
+  prisma: PrismaClient | Prisma.TransactionClient,
+  studentId: string,
+  referenceDate = new Date()
+) => {
   const enrollments = await prisma.academyEnrollment.findMany({
     where: { studentId }
   });
@@ -206,8 +245,7 @@ export const ensureStudentPaymentScheduleById = async (prisma: PrismaClient | Pr
       });
 
       if (!existingBookPayment && !wasDeletedBook) {
-        await prisma.paymentStatus.create({
-          data: {
+        await createScheduledPayment(prisma, {
             studentId,
             enrollmentId: enrollment.id,
             academicYear: bookAcademicYear,
@@ -220,7 +258,6 @@ export const ensureStudentPaymentScheduleById = async (prisma: PrismaClient | Pr
             dueDate: start,
             status: PaymentState.PENDING,
             isPaid: false
-          }
         });
         generatedPayments.push({ month: startMonth, year: startYear, concept: 'Material / Libro' });
       } else if (existingBookPayment && existingBookPayment.academicYear !== bookAcademicYear) {
@@ -233,8 +270,11 @@ export const ensureStudentPaymentScheduleById = async (prisma: PrismaClient | Pr
 
     // 2. Determinar los meses a generar según la periodicidad
     const monthsToSchedule: MonthTarget[] = [];
-    const end = enrollment.endDate ? new Date(enrollment.endDate) : new Date();
-    const endMonthDate = new Date(end.getFullYear(), end.getMonth(), 1, 12, 0, 0, 0);
+    const end = enrollment.endDate ? new Date(enrollment.endDate) : null;
+    const currentMadridMonth = getMadridMonth(referenceDate);
+    const endMonthDate = end
+      ? new Date(end.getFullYear(), end.getMonth(), 1, 12, 0, 0, 0)
+      : normalizeMonthDate(currentMadridMonth.year, currentMadridMonth.month);
 
     if (enrollment.billingPeriod === BillingPeriod.QUARTERLY) {
       // Si empezó en septiembre, septiembre es independiente + los meses del T1
@@ -317,8 +357,7 @@ export const ensureStudentPaymentScheduleById = async (prisma: PrismaClient | Pr
       });
 
       if (!existingPayment && !wasDeletedMonth) {
-        await prisma.paymentStatus.create({
-          data: {
+        await createScheduledPayment(prisma, {
             studentId,
             enrollmentId: enrollment.id,
             academicYear: targetAcademicYear,
@@ -331,7 +370,6 @@ export const ensureStudentPaymentScheduleById = async (prisma: PrismaClient | Pr
             dueDate,
             status: PaymentState.PENDING,
             isPaid: false
-          }
         });
         generatedPayments.push({ month, year, concept: 'Cuota mensual' });
       } else if (existingPayment) {
@@ -343,18 +381,13 @@ export const ensureStudentPaymentScheduleById = async (prisma: PrismaClient | Pr
           });
         }
 
-        // Si el pago existe y no fue personalizado manualmente, ni está exento, ni está pagado, actualizar dueDate e importe si cambió la cuota
+        // Conservar la fecha almacenada y actualizar solo el importe aplicable.
         if (!existingPayment.isCustom && !existingPayment.isExempt && !existingPayment.isPaid) {
-          const shouldUpdateAmount = isCurrentOrFutureMonth(month, year) && existingPayment.amount !== calculatedAmount;
-          const existingTime = existingPayment.dueDate ? new Date(existingPayment.dueDate).getTime() : 0;
-
-          if (shouldUpdateAmount || existingTime !== dueDate.getTime()) {
+          const shouldUpdateAmount = isCurrentOrFutureMonth(month, year, referenceDate) && existingPayment.amount !== calculatedAmount;
+          if (shouldUpdateAmount) {
             await prisma.paymentStatus.update({
               where: { id: existingPayment.id },
-              data: {
-                amount: shouldUpdateAmount ? calculatedAmount : existingPayment.amount,
-                dueDate
-              }
+              data: { amount: calculatedAmount }
             });
           }
         }

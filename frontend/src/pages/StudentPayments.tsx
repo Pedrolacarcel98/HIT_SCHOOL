@@ -3,7 +3,6 @@ import { CheckCircle2, FileText, XCircle, CalendarDays } from 'lucide-react';
 import { useParent } from '../context/ParentContext';
 import CustomSelect from '../components/CustomSelect';
 import { generateInvoicePDF, generateStatementPDF } from '../utils/invoice';
-import { getPaymentVisualStatus } from '../utils/paymentStatus';
 
 interface AcademyEnrollment {
   id: string;
@@ -377,9 +376,7 @@ const StudentPayments: React.FC = () => {
                       }}
                     >
                       {(() => {
-                        const visualStatus = payment.data
-                          ? getPaymentVisualStatus(payment.data.isPaid, payment.month, payment.year, new Date(), payment.data.isExempt)
-                          : null;
+                        const visualStatus = payment.data?.visualStatus ?? null;
                         const isPaid = visualStatus === 'PAID';
                         const badge = visualStatus === 'PAID'
                           ? { label: 'Pagado', icon: <CheckCircle2 size={16} />, color: '#047857', background: '#d1fae5' }
